@@ -2,19 +2,13 @@
 
 ## 0.3.0
 
-### Breaking changes from the 0.1.0 repository version
-
-- Replace `MediaTime::new(ticks, timescale)` with `MediaTime::from_raw_ticks(ticks, ticks_per_second)`.
-  Use `MediaTime::from_ticks` with a validated `TimeScale`.
-- Replace `timescale()` and `seconds()` with `ticks_per_second()` and `as_secs_f64()`.
-- Use `TimeRange` for half-open clips and `TimeSpan` for closed interpolation
-  intervals in place of `MediaTimeRange` and `ProgressSpan`.
-- Replace `TimeRounding` with `Rounding`. Pair it with a `TimeScale` in
-  `OutputClock` to specify how to round a result.
-- Replace `checked_scale(n, d)` with `checked_mul(TimeRatio::new(n, d)?)`.
-
 ### Added
 
+- Signed duration ratios with exact equality, ordering, hashing and anchored
+  mapping even when the speed cannot fit a `TimeRatio`.
+- Exact binary32 and binary64 rate inputs, ordered frame rates and checked
+  conversion between half-open ranges and closed interpolation spans.
+- A non-exhaustive `TimeError` enum. Include a fallback arm when matching errors.
 - Validated frame rates, signed playback ratios, anchored time transforms
   and exact conversions to and from `std::time::Duration`.
 - Fused arithmetic with one final rounding step, exact and rounded

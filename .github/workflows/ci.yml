@@ -39,6 +39,7 @@ jobs:
       - run: rustup show active-toolchain
       - run: cargo fmt --check
       - run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - run: cargo clippy --locked --offline --lib -- -D clippy::missing_errors_doc -D clippy::missing_panics_doc -D clippy::return_self_not_must_use
       - run: cargo test --locked --offline
       - run: cargo test --release --locked --offline
       - run: cargo doc --locked --offline --no-deps

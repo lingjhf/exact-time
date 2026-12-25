@@ -70,13 +70,18 @@ tick with nearest-even. Use `MediaTime::from_raw_ticks(3, 20)` for the exact fra
 
 Use `same_representation()` to compare ticks and clocks together.
 [MediaTime::checked_mul_to], [MediaTime::checked_div_to] and
-[MediaTime::checked_mul_div_to] round only the final result. They can succeed
+[MediaTime::checked_mul_duration_ratio_to] round only the final result. They can succeed
 even if an exact intermediate timestamp would overflow.
 
 Conversions to and from [std::time::Duration] use `TryFrom`. Negative durations
 and fractional nanoseconds cannot be exported. To allow rounding, rescale
 to nanoseconds explicitly before converting. [MediaTime] and [TimeRatio]
 default to zero. [Rounding] defaults to nearest-even.
+
+Use `TimeRatio::from_f32` or `TimeRatio::from_f64` for exact binary rates.
+A decimal such as `0.1_f64` needs a larger denominator than u32 allows.
+Use `TimeRatio::new(1, 10)` for one tenth. To round a timestamp to a
+chosen clock, use `MediaTime::from_secs_f32` or `MediaTime::from_secs_f64`.
 
 Multiplication requires a dimensionless speed. This misuse fails to compile.
 
@@ -114,6 +119,8 @@ end cannot fit. Empty ranges are valid. A gap between nonempty ranges gives
 [TimeRange::bounding_range] spans both ranges, including any gap and the
 positions of empty ranges. [TimeRange::try_into_closed_span] includes the
 upper bound for interpolation and rejects empty ranges.
+[TimeSpan::try_into_half_open_range] excludes that bound again. Both
+conversions also implement `TryFrom` and check the new representation.
 [RangeDifference] stores up to two pieces inline. Use
 `!clip.is_empty() && clip.fits_timeline(duration)` to require a nonempty clip.
 
@@ -141,9 +148,29 @@ derived from two durations, [TimeTransform::from_duration_ratio] and
 [TimeTransform::from_anchors_ratio] avoid narrowing the intermediate ratio.
 The latter takes [TimeAnchors] and [DurationRatio]. Its numerator is the
 output displacement and its denominator is the nonzero input displacement.
-For one position use [MediaTime::map_exact], [MediaTime::map_to] or
-[MediaTime::map_duration_ratio_to]. [MediaTime::checked_mul_div] also fuses the
-product and division before checking representability.
+For one position choose the operation by the speed type and output needed.
+
+| Speed | Exact timestamp | Rounded timestamp |
+| --- | --- | --- |
+| [TimeRatio] | [MediaTime::map_exact] | [MediaTime::map_to] |
+| [DurationRatio] | [MediaTime::map_duration_ratio_exact] | [MediaTime::map_duration_ratio_to] |
+
+[DurationRatio] compares and hashes by the signed quotient, including when
+the denominator is negative. The original displacements remain accessible.
+Use `TimeRatio::try_from` to narrow a rate. For a zero origin and target,
+[MediaTime::checked_mul_duration_ratio] applies the rate directly.
+
+```rust
+use exact_time::{DurationRatio, MediaTime as T, TimeAnchors, TimeError, TimeRatio};
+
+let step = T::from_raw_ticks(1, u32::MAX)?;
+let speed = DurationRatio::new(T::MAX, step)?;
+assert_eq!(TimeRatio::try_from(speed), Err(TimeError::Overflow));
+let anchors = TimeAnchors { origin: step, target: T::MAX };
+assert_eq!(T::ZERO.map_duration_ratio_exact(anchors, speed)?, T::ZERO);
+assert_eq!(T::from_secs(3).checked_mul_fraction(1, 2)?, T::from_millis(1500));
+# Ok::<(), TimeError>(())
+```
 
 Swapping the anchors and durations is a compile-time error.
 

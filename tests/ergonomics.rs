@@ -77,16 +77,16 @@ fn ratio_invariants_and_fused_rounding() -> Result<(), TimeError> {
     let unit = TimeRatio::new(5, 5)?;
     assert!(unit.is_one() && !unit.is_reduced());
     let half = DurationRatio::new(T::from_secs(1), T::from_secs(2))?;
-    assert_eq!(half.checked_reciprocal()?.try_into_ratio()?, two);
+    assert_eq!(TimeRatio::try_from(half.checked_reciprocal()?)?, two);
     assert_eq!(
         DurationRatio::new(T::ZERO, T::MAX)?.checked_reciprocal(),
         Err(DivisionByZero)
     );
     let tiny = t(1, u32::MAX);
-    assert_eq!(tiny.checked_mul_div(half), Err(Overflow));
+    assert_eq!(tiny.checked_mul_duration_ratio(half), Err(Overflow));
     let output = OutputClock::nearest_even(TimeScale::MILLISECONDS);
     assert!(
-        tiny.checked_mul_to(half.try_into_ratio()?, output)?
+        tiny.checked_mul_to(TimeRatio::try_from(half)?, output)?
             .same_representation(T::from_millis(0))
     );
     assert!(
@@ -98,9 +98,9 @@ fn ratio_invariants_and_fused_rounding() -> Result<(), TimeError> {
         Err(DivisionByZero)
     );
     let wide = DurationRatio::new(T::MAX, t(1, u32::MAX))?;
-    assert_eq!(wide.try_into_ratio(), Err(Overflow));
+    assert_eq!(TimeRatio::try_from(wide), Err(Overflow));
     assert_eq!(
-        tiny.checked_mul_div_to(wide, OutputClock::nearest_even(TimeScale::SECONDS))?,
+        tiny.checked_mul_duration_ratio_to(wide, OutputClock::nearest_even(TimeScale::SECONDS))?,
         T::MAX
     );
     let ratio = DurationRatio::new(t(i64::MIN, u32::MAX), t(i64::MIN, u32::MAX))?;
@@ -108,7 +108,7 @@ fn ratio_invariants_and_fused_rounding() -> Result<(), TimeError> {
     assert!(
         ratio
             .numerator()
-            .checked_mul_div_to(ratio, max_clock)?
+            .checked_mul_duration_ratio_to(ratio, max_clock)?
             .same_representation(ratio.numerator())
     );
     assert_eq!(T::MAX.checked_mul_to(two, output), Err(Overflow));
@@ -129,7 +129,7 @@ fn ratio_invariants_and_fused_rounding() -> Result<(), TimeError> {
                 for z in [T::MIN, t(-1, 3), t(i64::MAX, u32::MAX)] {
                     let rate = DurationRatio::new(y, z)?;
                     assert_eq!(
-                        x.checked_mul_div_to(rate, clock),
+                        x.checked_mul_duration_ratio_to(rate, clock),
                         x.map_duration_ratio_to(TimeAnchors::ZERO, rate, clock)
                     );
                 }
@@ -224,7 +224,7 @@ fn mixed_grid_rounding_and_random_access() -> Result<(), TimeError> {
                 let cursor = segment.sample(grid)?;
                 assert!(cursor.clone().try_into_compact().is_ok());
                 for (i, y) in cursor.clone().enumerate() {
-                    let x = start.checked_add(step.checked_mul_ratio(i as i64, 1)?)?;
+                    let x = start.checked_add(step.checked_mul_fraction(i as i64, 1)?)?;
                     assert_eq!(y, segment.interpolate(x), "{grid:?} {mode:?} at {i}");
                     if i % 23 == 0 {
                         assert_eq!(cursor.clone().nth(i), Some(y));

@@ -15,7 +15,7 @@ fn invalid_scales_and_divisors_are_distinguished() {
     use exact_time::TimeError::*;
     let z = MediaTime::ZERO;
     let one = MediaTime::from_raw_ticks(1, 1).unwrap();
-    assert_eq!(one.checked_mul_ratio(1, 0), Err(DivisionByZero));
+    assert_eq!(one.checked_mul_fraction(1, 0), Err(DivisionByZero));
     assert_eq!(DurationRatio::new(one, z), Err(DivisionByZero));
     assert_eq!(TimeScale::new(0), Err(ZeroTimescale));
     assert_eq!(

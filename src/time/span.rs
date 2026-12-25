@@ -8,7 +8,18 @@ pub struct TimeSpan {
     end: MediaTime,
 }
 impl TimeSpan {
+    /// Exclude the upper endpoint and store the exact duration.
+    ///
+    /// # Errors
+    /// Returns [TimeError::Overflow] if the duration cannot fit.
+    pub fn try_into_half_open_range(self) -> Result<crate::TimeRange> {
+        crate::TimeRange::from_bounds(self.start, self.end)
+    }
     /// Construct a strictly increasing span.
+    ///
+    /// # Errors
+    /// Returns `InvalidBounds` if the start is later than the end. Returns `EmptySpan` for
+    /// equal bounds.
     pub fn from_bounds(start: MediaTime, end: MediaTime) -> Result<Self> {
         if end == start {
             return Err(TimeError::EmptySpan);
@@ -19,6 +30,10 @@ impl TimeSpan {
         Ok(Self { start, end })
     }
     /// Construct a closed span with a positive length and representable end.
+    ///
+    /// # Errors
+    /// Returns `NegativeDuration` for a negative duration, `EmptySpan` for zero or
+    /// `Overflow` if the end cannot fit.
     pub fn from_duration(start: MediaTime, duration: MediaTime) -> Result<Self> {
         if duration.is_negative() {
             return Err(TimeError::NegativeDuration);
@@ -30,6 +45,9 @@ impl TimeSpan {
         time.clamp(self.start, self.end)
     }
     /// Translate both endpoints by the same exact amount.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_shift(self, offset: MediaTime) -> Result<Self> {
         Ok(Self {
             start: self.start.checked_add(offset)?,
@@ -49,10 +67,16 @@ impl TimeSpan {
         time >= self.start && time <= self.end
     }
     /// Exact distance between endpoints, if representable.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the distance between endpoints cannot fit.
     pub fn duration(self) -> Result<MediaTime> {
         self.end.checked_sub(self.start)
     }
     /// Return the normalized position, rejecting timestamps outside the span.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` outside the closed input span.
     pub fn progress(self, time: MediaTime) -> Result<f32> {
         if !self.contains(time) {
             return Err(TimeError::OutOfBounds);
@@ -69,6 +93,18 @@ impl TimeSpan {
             return 1.;
         }
         time.interval_fraction(self.start, self.end)
+    }
+}
+impl TryFrom<TimeSpan> for crate::TimeRange {
+    type Error = TimeError;
+    fn try_from(value: TimeSpan) -> Result<Self> {
+        value.try_into_half_open_range()
+    }
+}
+impl TryFrom<crate::TimeRange> for TimeSpan {
+    type Error = TimeError;
+    fn try_from(value: crate::TimeRange) -> Result<Self> {
+        value.try_into_closed_span()
     }
 }
 #[cfg(test)]

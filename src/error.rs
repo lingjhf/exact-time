@@ -1,6 +1,7 @@
 use std::fmt;
 /// Failures returned by checked clock operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TimeError {
     /// A clock needs at least one tick per second.
     ZeroTimescale,

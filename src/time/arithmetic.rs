@@ -29,8 +29,35 @@ pub(super) fn gcd(mut a: u128, mut b: u128) -> u128 {
     }
 }
 impl MediaTime {
+    /// Evaluate a wide speed with exact cancellation across both anchors.
+    ///
+    /// # Errors
+    /// Returns [TimeError::Overflow] only if the final reduced timestamp cannot fit.
+    pub fn map_duration_ratio_exact(
+        self,
+        anchors: TimeAnchors,
+        ratio: DurationRatio,
+    ) -> Result<Self> {
+        if self == anchors.origin || ratio.is_zero() {
+            return Ok(anchors.target.reduced());
+        }
+        if anchors == TimeAnchors::ZERO {
+            return self.checked_mul_duration_ratio(ratio);
+        }
+        wide::affine(
+            self,
+            anchors.origin,
+            anchors.target,
+            ratio.numerator(),
+            ratio.denominator(),
+        )
+    }
+
     /// Map anchors at a speed given by the ratio of durations.
     /// Round only the final value of `target + (self - origin) * numerator / denominator`.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn map_duration_ratio_to(
         self,
         anchors: TimeAnchors,
@@ -85,6 +112,10 @@ impl MediaTime {
     }
     /// Exact interpolation on a closed span. Preserve the authored endpoint
     /// clocks and report Overflow if the reduced interior value cannot fit.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` outside the closed input span. Returns `Overflow` if the
+    /// reduced result cannot fit in i64/u32.
     pub fn interpolate_exact(
         self,
         input_span: TimeSpan,
@@ -99,6 +130,10 @@ impl MediaTime {
         )
     }
     /// Round once to the requested clock, including at both endpoints.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` outside the closed input span. Returns `Overflow` if the
+    /// rounded tick count cannot fit in i64.
     pub fn interpolate_to(
         self,
         input_span: TimeSpan,
@@ -162,6 +197,9 @@ impl MediaTime {
 
     /// Evaluate target + (self - origin) * rate without narrowing intermediate
     /// values to MediaTime. Only the final reduced result must fit i64/u32.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn map_exact(self, anchors: TimeAnchors, speed: TimeRatio) -> Result<Self> {
         let TimeAnchors { origin, target } = anchors;
         let rate = speed.0;
@@ -186,9 +224,12 @@ impl MediaTime {
                 origin.checked_sub(self)
             };
         }
-        wide::affine(self, origin, target, rate)
+        wide::affine(self, origin, target, rate, Self::from_secs(1))
     }
     /// Map at a signed speed, rounding once on the output clock.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn map_to(
         self,
         anchors: TimeAnchors,
@@ -198,11 +239,17 @@ impl MediaTime {
         self.map_parts(anchors, speed.0, Self::from_secs(1), output_clock)
     }
     /// Return signed ticks at the requested clock with a single rounding.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn ticks_at(self, output_clock: OutputClock) -> Result<i64> {
         self.rescale(output_clock).map(Self::ticks)
     }
     /// Convert to an explicit clock without passing through floating point.
     /// The result retains the output clock, including for zero and integral times.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn rescale(self, output_clock: OutputClock) -> Result<Self> {
         let (scale, rounding) = output_clock.parts();
         if scale == self.ticks_per_second() {
@@ -237,6 +284,9 @@ impl MediaTime {
 
     /// Add in the exact rational domain, then round once to the caller's clock.
     /// The unsigned product fits even at the largest clock scale.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn checked_add_to(self, rhs: Self, output_clock: OutputClock) -> Result<Self> {
         let (scale, rounding) = output_clock.parts();
         // |n| < 2^96, so multiplying by a u32 scale fits unsigned u128.
@@ -262,6 +312,9 @@ impl MediaTime {
     }
 
     /// Subtract first, then round once without negating i64::MIN.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn checked_sub_to(self, rhs: Self, output_clock: OutputClock) -> Result<Self> {
         let (scale, rounding) = output_clock.parts();
         let (n, d) = if self.ticks_per_second() == rhs.ticks_per_second() {
@@ -284,10 +337,17 @@ impl MediaTime {
         )
     }
     /// Multiply by a ratio and round only once, even if the exact product does not fit.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     pub fn checked_mul_to(self, factor: TimeRatio, output_clock: OutputClock) -> Result<Self> {
         self.mul_div_to(factor.0, Self::from_secs(1), output_clock)
     }
     /// Divide by a nonzero ratio and round only the final result.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero divisor. Returns `Overflow` if the rounded tick
+    /// count cannot fit in i64.
     pub fn checked_div_to(self, divisor: TimeRatio, output_clock: OutputClock) -> Result<Self> {
         if divisor.is_zero() {
             return Err(TimeError::DivisionByZero);
@@ -295,7 +355,10 @@ impl MediaTime {
         self.mul_div_to(Self::from_secs(1), divisor.0, output_clock)
     }
     /// Apply a ratio of durations without narrowing the intermediate ratio or product.
-    pub fn checked_mul_div_to(
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
+    pub fn checked_mul_duration_ratio_to(
         self,
         ratio: DurationRatio,
         output_clock: OutputClock,
@@ -318,18 +381,31 @@ impl MediaTime {
         wide::round_product(n, multiplier, d, negative, scale, mode)
     }
     /// Apply a dimensionless rational multiplier.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_mul(self, factor: TimeRatio) -> Result<Self> {
-        self.checked_mul_ratio(factor.numerator(), factor.denominator())
+        self.checked_mul_fraction(factor.numerator(), factor.denominator())
     }
     /// Negate after widening so reducible minimum ticks can still fit.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_neg(self) -> Result<Self> {
         Self::from_ratio(-i128::from(self.ticks), self.ticks_per_second().into())
     }
     /// Exact absolute value in reduced form.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_abs(self) -> Result<Self> {
         Self::from_ratio(i128::from(self.ticks).abs(), self.ticks_per_second().into())
     }
     /// Remainder after truncating the quotient toward zero, with the dividend's sign.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero divisor. Returns `Overflow` if the reduced
+    /// result cannot fit in i64/u32.
     pub fn checked_rem(self, rhs: Self) -> Result<Self> {
         if rhs.ticks == 0 {
             return Err(TimeError::DivisionByZero);
@@ -354,6 +430,7 @@ impl MediaTime {
         self.ticks / i64::from(self.ticks_per_second())
     }
     /// Signed fractional seconds on the original clock.
+    #[must_use]
     pub fn fract_secs(self) -> Self {
         Self {
             ticks: self.ticks % i64::from(self.ticks_per_second()),
@@ -362,6 +439,9 @@ impl MediaTime {
     }
 
     /// Absolute difference, reduced before checking representability.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_abs_diff(self, other: Self) -> Result<Self> {
         if self < other {
             other.checked_sub(self)
@@ -406,6 +486,10 @@ impl MediaTime {
     }
 
     /// Reduce to relatively prime ticks and timescale. Zero becomes 0/1.
+    ///
+    /// # Panics
+    /// Only an internal invariant violation could produce a zero clock.
+    /// The greatest common divisor never exceeds the positive input scale.
     #[must_use]
     pub fn reduced(self) -> Self {
         let g = gcd(
@@ -414,27 +498,39 @@ impl MediaTime {
         ) as u32;
         Self {
             ticks: self.ticks / i64::from(g),
-            timescale: std::num::NonZeroU32::new(self.ticks_per_second() / g).unwrap(),
+            timescale: std::num::NonZeroU32::new(self.ticks_per_second() / g)
+                .expect("gcd divides a positive clock"),
         }
     }
     /// Divide a duration by another duration to obtain a dimensionless ratio.
-    pub fn ratio_to(self, rhs: Self) -> Result<TimeRatio> {
-        self.checked_div(TimeRatio(rhs)).map(TimeRatio)
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero divisor. Returns `Overflow` if the reduced
+    /// result cannot fit in i64/u32.
+    pub fn ratio_to(self, denominator: Self) -> Result<TimeRatio> {
+        self.checked_div(TimeRatio(denominator)).map(TimeRatio)
     }
     /// Divide by a nonzero dimensionless ratio.
-    pub fn checked_div(self, rhs: TimeRatio) -> Result<Self> {
-        let rhs = rhs.0;
-        if rhs.ticks == 0 {
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero divisor. Returns `Overflow` if the reduced
+    /// result cannot fit in i64/u32.
+    pub fn checked_div(self, divisor: TimeRatio) -> Result<Self> {
+        let divisor = divisor.0;
+        if divisor.ticks == 0 {
             return Err(TimeError::DivisionByZero);
         }
-        let n = self.ticks as i128 * rhs.ticks_per_second() as i128;
+        let n = self.ticks as i128 * divisor.ticks_per_second() as i128;
         Self::from_ratio(
-            if rhs.ticks < 0 { -n } else { n },
-            self.ticks_per_second() as u128 * rhs.ticks.unsigned_abs() as u128,
+            if divisor.ticks < 0 { -n } else { n },
+            self.ticks_per_second() as u128 * divisor.ticks.unsigned_abs() as u128,
         )
     }
     /// Apply a ratio of durations exactly, cancelling before narrowing.
-    pub fn checked_mul_div(self, ratio: DurationRatio) -> Result<Self> {
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
+    pub fn checked_mul_duration_ratio(self, ratio: DurationRatio) -> Result<Self> {
         let (factor, divisor) = (ratio.numerator(), ratio.denominator());
         if self.ticks == 0 || factor.ticks == 0 {
             return Ok(Self::ZERO);
@@ -639,19 +735,19 @@ mod arithmetic_tests {
         let t = |n, d| MediaTime::from_raw_ticks(n, d).unwrap();
         assert_eq!(
             t(i64::MAX, 1)
-                .checked_mul_div(DurationRatio::new(t(1, 1), t(i64::MAX, 1)).unwrap())
+                .checked_mul_duration_ratio(DurationRatio::new(t(1, 1), t(i64::MAX, 1)).unwrap())
                 .unwrap(),
             t(1, 1)
         );
         assert_eq!(
             t(i64::MIN, 1)
-                .checked_mul_div(DurationRatio::new(t(1, 1), t(i64::MIN, 1)).unwrap())
+                .checked_mul_duration_ratio(DurationRatio::new(t(1, 1), t(i64::MIN, 1)).unwrap())
                 .unwrap(),
             t(1, 1)
         );
         assert_eq!(
             t(0, 1)
-                .checked_mul_div(DurationRatio::new(t(0, 1), t(2, 1)).unwrap())
+                .checked_mul_duration_ratio(DurationRatio::new(t(0, 1), t(2, 1)).unwrap())
                 .unwrap(),
             t(0, 1)
         );

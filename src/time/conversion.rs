@@ -33,45 +33,66 @@ impl Rounding {
     }
 }
 impl super::TimeRatio {
-    /// Represent a host rate exactly, rejecting values outside the rational
-    /// clock domain instead of silently quantizing a transport multiplier.
-    pub fn from_f32(rate: f32) -> Result<Self> {
-        if !rate.is_finite() {
+    /// Represent a binary32 rate exactly. See [Self::from_f64] for limits.
+    ///
+    /// # Errors
+    /// Returns `NonFinite` for NaN or infinity. Returns `Overflow` if the reduced result
+    /// cannot fit in i64/u32.
+    pub fn from_f32(value: f32) -> Result<Self> {
+        Self::from_f64(f64::from(value))
+    }
+
+    /// Preserve the exact binary64 value, including its sign. For a decimal
+    /// rate such as one tenth, prefer `TimeRatio::new(1, 10)`.
+    ///
+    /// # Errors
+    /// Non-finite values return [TimeError::NonFinite]. A reduced numerator
+    /// or denominator outside i64/u32 returns [TimeError::Overflow].
+    pub fn from_f64(value: f64) -> Result<Self> {
+        if !value.is_finite() {
             return Err(TimeError::NonFinite);
         }
-        let bits = rate.to_bits();
-        let exponent = ((bits >> 23) & 255) as i32;
-        let mut numerator = u64::from(bits & 0x7fffff);
-        let mut shift = if exponent == 0 {
-            -149
-        } else {
-            numerator |= 1 << 23;
-            exponent - 150
-        };
-        if numerator == 0 {
+        if value == 0.0 {
             return Ok(Self::ZERO);
         }
-        let zeros = numerator.trailing_zeros();
-        numerator >>= zeros;
-        shift += zeros as i32;
-        let (numerator, denominator) = if shift >= 0 {
-            if shift >= 64 || numerator > (u64::MAX >> shift) {
+        // Every nonzero subnormal is smaller than the minimum positive ratio.
+        let bits = value.to_bits();
+        let exp = ((bits >> 52) & 2047) as i32;
+        let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+        let zeros = significand.trailing_zeros();
+        let n = significand >> zeros;
+        let shift = exp - 1075 + zeros as i32;
+        let (n, d) = if shift >= 0 {
+            if shift >= 64 || n > (u64::MAX >> shift) {
                 return Err(TimeError::Overflow);
             }
-            (numerator << shift, 1)
+            (n << shift, 1)
         } else {
             (
-                numerator,
+                n,
                 1u32.checked_shl((-shift) as u32)
                     .ok_or(TimeError::Overflow)?,
             )
         };
-        MediaTime::from_magnitude(numerator.into(), bits >> 31 != 0, denominator).map(Self)
+        MediaTime::from_magnitude(n.into(), value.is_sign_negative(), d).map(Self)
     }
 }
 impl MediaTime {
+    /// Round the exact binary32 input once, using [Self::from_secs_f64] after lossless widening.
+    ///
+    /// # Errors
+    /// Returns `NonFinite` for NaN or infinity. Returns `Overflow` if the rounded tick
+    /// count cannot fit in i64.
+    pub fn from_secs_f32(seconds: f32, output_clock: super::OutputClock) -> Result<Self> {
+        Self::from_secs_f64(f64::from(seconds), output_clock)
+    }
+
     /// Round the exact binary64 input once to the requested clock, retaining its scale.
     /// Decimal literals such as 0.15 may lie just below a decimal midpoint.
+    ///
+    /// # Errors
+    /// Returns `NonFinite` for NaN or infinity. Returns `Overflow` if the rounded tick
+    /// count cannot fit in i64.
     pub fn from_secs_f64(seconds: f64, output_clock: super::OutputClock) -> Result<Self> {
         let (scale, rounding) = output_clock.parts();
         if !seconds.is_finite() {

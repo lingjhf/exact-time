@@ -1,6 +1,8 @@
 //! Validated clocks and dimensionless rates.
 use super::{MediaTime, Rounding, arithmetic::gcd};
 use crate::{Result, TimeError};
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 
 /// Positive ticks per second.
@@ -9,8 +11,11 @@ use std::num::NonZeroU32;
 pub struct TimeScale(pub(super) NonZeroU32);
 impl TimeScale {
     /// Reject a zero clock.
-    pub const fn new(hz: u32) -> Result<Self> {
-        match NonZeroU32::new(hz) {
+    ///
+    /// # Errors
+    /// Returns `ZeroTimescale` for a zero tick rate.
+    pub const fn new(ticks_per_second: u32) -> Result<Self> {
+        match NonZeroU32::new(ticks_per_second) {
             Some(n) => Ok(Self(n)),
             None => Err(TimeError::ZeroTimescale),
         }
@@ -76,6 +81,9 @@ impl OutputClock {
         Self { scale, rounding }
     }
     /// Validate a raw clock and set its rounding rule.
+    ///
+    /// # Errors
+    /// Returns `ZeroTimescale` for a zero tick rate.
     pub fn from_hz(hz: u32, rounding: Rounding) -> Result<Self> {
         Ok(Self::new(TimeScale::new(hz)?, rounding))
     }
@@ -111,6 +119,21 @@ impl TimeRatio {
     pub const fn is_nonnegative(self) -> bool {
         self.numerator() >= 0
     }
+    /// True for zero or negative ratios.
+    pub const fn is_nonpositive(self) -> bool {
+        self.0.is_nonpositive()
+    }
+    /// Compare the stored numerator and denominator without reducing.
+    pub const fn same_representation(self, other: Self) -> bool {
+        self.0.same_representation(other.0)
+    }
+    /// Exact distance between two rates.
+    ///
+    /// # Errors
+    /// Returns [TimeError::Overflow] if the reduced distance cannot fit.
+    pub fn checked_abs_diff(self, other: Self) -> Result<Self> {
+        self.0.checked_abs_diff(other.0).map(Self)
+    }
     /// True for every representation of unity.
     pub const fn is_one(self) -> bool {
         self.numerator() == self.denominator() as i64
@@ -124,22 +147,37 @@ impl TimeRatio {
         self.numerator().signum()
     }
     /// Add ratios exactly and reduce the result.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_add(self, rhs: Self) -> Result<Self> {
         self.0.checked_add(rhs.0).map(Self)
     }
     /// Subtract ratios exactly and reduce the result.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_sub(self, rhs: Self) -> Result<Self> {
         self.0.checked_sub(rhs.0).map(Self)
     }
     /// Negate the ratio, reducing before checking the result.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_neg(self) -> Result<Self> {
         self.0.checked_neg().map(Self)
     }
     /// Absolute value in lowest terms.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_abs(self) -> Result<Self> {
         self.0.checked_abs().map(Self)
     }
     /// Preserve a signed numerator and a nonzero denominator.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero denominator.
     pub const fn new(numerator: i64, denominator: u32) -> Result<Self> {
         match MediaTime::from_raw_ticks(numerator, denominator) {
             Ok(time) => Ok(Self(time)),
@@ -155,14 +193,25 @@ impl TimeRatio {
         self.0.is_negative()
     }
     /// Invert a nonzero ratio, reducing before checking storage limits.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for zero. Returns `Overflow` if the reduced result cannot
+    /// fit in i64/u32.
     pub fn checked_reciprocal(self) -> Result<Self> {
         Self::ONE.checked_div(self)
     }
     /// Multiply two dimensionless ratios exactly.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_mul(self, rhs: Self) -> Result<Self> {
         self.0.checked_mul(rhs).map(Self)
     }
     /// Divide two dimensionless ratios exactly.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero divisor. Returns `Overflow` if the reduced
+    /// result cannot fit in i64/u32.
     pub fn checked_div(self, rhs: Self) -> Result<Self> {
         self.0.checked_div(rhs).map(Self)
     }
@@ -188,19 +237,41 @@ impl TimeRatio {
 /// Positive frames per second, stored in lowest terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FrameRate(pub(super) [u32; 2]);
+impl PartialOrd for FrameRate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for FrameRate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (u64::from(self.numerator()) * u64::from(other.denominator()))
+            .cmp(&(u64::from(other.numerator()) * u64::from(self.denominator())))
+    }
+}
 impl FrameRate {
     /// Exact duration of one frame.
+    ///
+    /// # Panics
+    /// Only an internally invalid zero numerator could cause a panic.
+    /// All public constructors enforce a positive rate.
     pub const fn frame_duration(self) -> MediaTime {
         MediaTime::from_ticks(
             self.denominator() as i64,
-            TimeScale(NonZeroU32::new(self.numerator()).unwrap()),
+            TimeScale(NonZeroU32::new(self.numerator()).expect("validated positive frame rate")),
         )
     }
     /// Positive whole frames per second.
+    ///
+    /// # Errors
+    /// Returns `InvalidFrameRate` if any component is zero.
     pub fn from_integer(fps: u32) -> Result<Self> {
         Self::new(fps, 1)
     }
     /// Invert an exact positive period. The reduced frame rate must fit u32/u32.
+    ///
+    /// # Errors
+    /// Returns `InvalidFrameRate` for nonpositive periods or `Overflow` if the reduced
+    /// period numerator exceeds u32.
     pub fn from_duration(duration: MediaTime) -> Result<Self> {
         if !duration.is_positive() {
             return Err(TimeError::InvalidFrameRate);
@@ -216,6 +287,9 @@ impl FrameRate {
         f64::from(self.numerator()) / f64::from(self.denominator())
     }
     /// Validate and reduce a rational frame rate.
+    ///
+    /// # Errors
+    /// Returns `InvalidFrameRate` if any component is zero.
     pub fn new(numerator: u32, denominator: u32) -> Result<Self> {
         if numerator == 0 || denominator == 0 {
             return Err(TimeError::InvalidFrameRate);
@@ -285,13 +359,18 @@ impl TimeAnchors {
 
 /// Signed speed derived from durations without narrowing to a TimeRatio.
 /// Construct with [DurationRatio::new] to validate the divisor once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Equality, ordering and hashing use the signed quotient. The accessors
+/// retain both original displacements, including their clocks.
+#[derive(Clone, Copy, Debug)]
 pub struct DurationRatio {
     numerator: MediaTime,
     denominator: MediaTime,
 }
 impl DurationRatio {
     /// Divide an output displacement by a nonzero input displacement.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero denominator.
     pub const fn new(numerator: MediaTime, denominator: MediaTime) -> Result<Self> {
         if denominator.is_zero() {
             return Err(TimeError::DivisionByZero);
@@ -309,13 +388,124 @@ impl DurationRatio {
     pub const fn denominator(self) -> MediaTime {
         self.denominator
     }
+    /// Sign of the quotient, including a possible negative divisor.
+    pub const fn signum(self) -> i64 {
+        self.numerator.signum() * self.denominator.signum()
+    }
+    /// True for zero speed.
+    pub const fn is_zero(self) -> bool {
+        self.numerator.is_zero()
+    }
+    /// True for unit speed.
+    pub fn is_one(self) -> bool {
+        self.numerator == self.denominator
+    }
+    /// True for forward playback.
+    pub const fn is_positive(self) -> bool {
+        self.signum() > 0
+    }
+    /// True for reverse playback.
+    pub const fn is_negative(self) -> bool {
+        self.signum() < 0
+    }
+    /// True for forward playback or zero.
+    pub const fn is_nonnegative(self) -> bool {
+        self.signum() >= 0
+    }
+    /// True for reverse playback or zero.
+    pub const fn is_nonpositive(self) -> bool {
+        self.signum() <= 0
+    }
+    // Both components fit in 95 magnitude bits.
+    fn magnitudes(self) -> (u128, u128) {
+        let component = |x: MediaTime, y: MediaTime| {
+            u128::from(x.ticks().unsigned_abs()) * u128::from(y.ticks_per_second())
+        };
+        (
+            component(self.numerator, self.denominator),
+            component(self.denominator, self.numerator),
+        )
+    }
+    /// Nearest binary64 value, rounding ties to even without narrowing to [TimeRatio].
+    pub fn as_f64(self) -> f64 {
+        let (mut n, mut d) = self.magnitudes();
+        if n == 0 {
+            return 0.0;
+        }
+        if n <= 1 << 53 && d <= 1 << 53 {
+            return self.signum() as f64 * n as f64 / d as f64;
+        }
+        // Normalize to [1,2). Two 26-bit divisions keep the intermediates below 2^123.
+        let mut exp = d.leading_zeros() as i32 - n.leading_zeros() as i32;
+        n <<= (-exp).max(0);
+        d <<= exp.max(0);
+        if n < d {
+            n *= 2;
+            exp -= 1;
+        }
+        let high = n << 26;
+        let low = (high % d) << 26;
+        let q = ((high / d) << 26) + low / d;
+        let twice = 2 * (low % d);
+        let up = twice > d || (twice == d && q & 1 != 0);
+        let bits = (((exp + 1022) as u64) << 52) + q as u64 + u64::from(up);
+        f64::from_bits((u64::from(self.is_negative()) << 63) | bits)
+    }
     /// Reverse the ratio, rejecting a zero numerator.
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for zero speed.
     pub const fn checked_reciprocal(self) -> Result<Self> {
         Self::new(self.denominator, self.numerator)
     }
-    /// Reduce and check whether the ratio fits the narrower [TimeRatio].
-    pub fn try_into_ratio(self) -> Result<TimeRatio> {
-        self.numerator.ratio_to(self.denominator)
+}
+
+impl PartialEq for DurationRatio {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for DurationRatio {}
+impl PartialOrd for DurationRatio {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for DurationRatio {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let sign = self.signum();
+        if sign != other.signum() || sign == 0 {
+            return sign.cmp(&other.signum());
+        }
+        let cmp = super::wide::compare_ratios(
+            self.numerator,
+            self.denominator,
+            other.numerator,
+            other.denominator,
+        );
+        if sign < 0 { cmp.reverse() } else { cmp }
+    }
+}
+impl Hash for DurationRatio {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (n, d) = self.magnitudes();
+        let g = gcd(n, d);
+        (self.signum(), n / g, d / g).hash(state);
+    }
+}
+impl From<TimeRatio> for DurationRatio {
+    fn from(value: TimeRatio) -> Self {
+        Self {
+            numerator: value.0,
+            denominator: MediaTime::from_secs(1),
+        }
+    }
+}
+/// Reduce a speed to i64/u32, returning [TimeError::Overflow] if it cannot fit.
+impl TryFrom<DurationRatio> for TimeRatio {
+    type Error = TimeError;
+    fn try_from(value: DurationRatio) -> Result<Self> {
+        value.numerator.ratio_to(value.denominator)
     }
 }
 

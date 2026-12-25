@@ -119,16 +119,32 @@ fn main() {
         black_box(x).checked_mul_to(black_box(speed), pts_clock)
     });
     let ratio = DurationRatio::new(x, b).unwrap();
+    let tiny = t(1, u32::MAX);
+    let wide = DurationRatio::new(T::MAX, tiny).unwrap();
+    let near = DurationRatio::new(T::from_secs(i64::MAX - 1), tiny).unwrap();
+    measure("wide rate comparison", 100000, || {
+        black_box(wide).cmp(&black_box(near))
+    });
+    measure("wide rate to f64", 100000, || black_box(wide).as_f64());
+    let anchors = TimeAnchors {
+        origin: tiny,
+        target: T::MAX,
+    };
+    measure("wide exact mapping", 10000, || {
+        black_box(T::ZERO).map_duration_ratio_exact(anchors, black_box(wide))
+    });
     measure("mul div to clock", 100000, || {
-        black_box(x).checked_mul_div_to(black_box(ratio), pts_clock)
+        black_box(x).checked_mul_duration_ratio_to(black_box(ratio), pts_clock)
     });
     measure("ratio", 10000, || {
-        black_box(x)
-            .checked_mul_div(DurationRatio::new(black_box(first), black_box(factor)).unwrap())
+        black_box(x).checked_mul_duration_ratio(
+            DurationRatio::new(black_box(first), black_box(factor)).unwrap(),
+        )
     });
     measure("ratio unity", 10000, || {
-        black_box(x)
-            .checked_mul_div(DurationRatio::new(black_box(first), black_box(first)).unwrap())
+        black_box(x).checked_mul_duration_ratio(
+            DurationRatio::new(black_box(first), black_box(first)).unwrap(),
+        )
     });
     measure("near zero progress", 10000, || {
         TimeSpan::from_bounds(t(0, u32::MAX), t(i64::MAX, 1))
@@ -188,7 +204,7 @@ fn main() {
         black_box(clip).difference(black_box(other))
     });
     measure("ratio same clock", 10000, || {
-        black_box(x).checked_mul_div(
+        black_box(x).checked_mul_duration_ratio(
             DurationRatio::new(black_box(t(7500, 48000)), black_box(t(6400, 48000))).unwrap(),
         )
     });

@@ -320,22 +320,28 @@ fn scales(a: MediaTime, b: MediaTime) -> u64 {
     u64::from(a.ticks_per_second()) * u64::from(b.ticks_per_second())
 }
 
+// Each cross product contains two tick magnitudes and two clock rates.
+pub(super) fn compare_ratios(
+    a: MediaTime,
+    b: MediaTime,
+    c: MediaTime,
+    d: MediaTime,
+) -> std::cmp::Ordering {
+    let product = |x: MediaTime, y: MediaTime, z: MediaTime, w: MediaTime| {
+        Wide::new(u128::from(x.ticks.unsigned_abs()) * u128::from(y.ticks.unsigned_abs()))
+            .mul(scales(z, w))
+    };
+    product(a, d, b, c).cmp(&product(c, b, a, d))
+}
+
 pub(super) fn affine(
     x: MediaTime,
     origin: MediaTime,
     target: MediaTime,
     rate: MediaTime,
+    divisor: MediaTime,
 ) -> Result<MediaTime> {
-    let (n, d) = mapping_ratio(
-        x,
-        origin,
-        target,
-        rate,
-        MediaTime {
-            ticks: 1,
-            timescale: std::num::NonZeroU32::MIN,
-        },
-    );
+    let (n, d) = mapping_ratio(x, origin, target, rate, divisor);
     n.exact(d)
 }
 

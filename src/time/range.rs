@@ -9,11 +9,17 @@ pub struct TimeRange {
 }
 impl TimeRange {
     /// Include the exclusive end in a closed span. Reject empty ranges and unrepresentable ends.
+    ///
+    /// # Errors
+    /// Returns `EmptySpan` for a zero duration or `Overflow` for an unrepresentable end.
     pub fn try_into_closed_span(self) -> Result<crate::TimeSpan> {
         crate::TimeSpan::from_bounds(self.start, self.end()?)
     }
     /// Compare both interval endpoints in the exact rational domain. No
     /// intermediate sum has to fit the public i64/u32 clock.
+    ///
+    /// # Errors
+    /// Returns `NegativeTolerance` for a negative tolerance.
     pub fn endpoints_within(self, other: Self, tolerance: MediaTime) -> Result<bool> {
         if tolerance < MediaTime::ZERO {
             return Err(TimeError::NegativeTolerance);
@@ -33,10 +39,17 @@ impl TimeRange {
         ))
     }
     /// Exclusive endpoint, or overflow when it cannot be represented.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the exclusive end cannot fit.
     pub fn end(self) -> Result<MediaTime> {
         self.start.checked_add(self.duration)
     }
     /// Construct a half-open range from its start and exclusive end.
+    ///
+    /// # Errors
+    /// Returns `InvalidBounds` if the start is later than the end. Returns `Overflow` if
+    /// the duration cannot fit.
     pub fn from_bounds(start: MediaTime, end: MediaTime) -> Result<Self> {
         if start > end {
             return Err(TimeError::InvalidBounds);
@@ -44,6 +57,9 @@ impl TimeRange {
         Self::from_duration(start, end.checked_sub(start)?)
     }
     /// Reject negative durations and allow empty ranges.
+    ///
+    /// # Errors
+    /// Returns `NegativeDuration` for a negative length.
     pub fn from_duration(start: MediaTime, duration: MediaTime) -> Result<Self> {
         if !duration.is_nonnegative() {
             return Err(TimeError::NegativeDuration);
@@ -106,6 +122,9 @@ impl TimeRange {
         Self::from_duration(start, duration)
     }
     /// Nonempty intersection, or None for disjoint or adjacent ranges.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if a resulting start or duration cannot fit.
     pub fn intersection(self, other: Self) -> Result<Option<Self>> {
         if !self.overlaps(other) {
             return Ok(None);
@@ -120,6 +139,9 @@ impl TimeRange {
             .map(Some)
     }
     /// Return one contiguous union. A gap between nonempty ranges yields None.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if a resulting start or duration cannot fit.
     pub fn union(self, other: Self) -> Result<Option<Self>> {
         if self.is_empty() {
             // Two empty ranges retain the earlier anchor regardless of order.
@@ -146,6 +168,9 @@ impl TimeRange {
         }
     }
     /// Subtract another range. Nonempty pieces are packed from the left in time order.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if a resulting start or duration cannot fit.
     pub fn difference(self, other: Self) -> Result<RangeDifference> {
         if self.is_empty() {
             return Ok(RangeDifference([None, None]));
@@ -198,6 +223,9 @@ impl TimeRange {
         !self.overlaps(other)
     }
     /// Smallest range containing both pairs of bounds, including empty anchors.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if a resulting start or duration cannot fit.
     pub fn bounding_range(self, other: Self) -> Result<Self> {
         let last = if self.cmp_end(other).is_lt() {
             other
@@ -207,6 +235,9 @@ impl TimeRange {
         last.with_start(self.start.min(other.start))
     }
     /// Clamp to the inclusive bounds. Only materialize the end if needed.
+    ///
+    /// # Errors
+    /// Returns `Overflow` only if clamping requires an unrepresentable end.
     pub fn clamp_closed(self, time: MediaTime) -> Result<MediaTime> {
         if time <= self.start {
             return Ok(self.start);
@@ -217,6 +248,9 @@ impl TimeRange {
         Ok(time)
     }
     /// Translate the start without changing the duration.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_shift(self, offset: MediaTime) -> Result<Self> {
         Ok(Self {
             start: self.start.checked_add(offset)?,
@@ -224,6 +258,10 @@ impl TimeRange {
         })
     }
     /// Split at a closed boundary. At either endpoint one piece is empty.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` outside the closed bounds or `Overflow` if either duration
+    /// cannot fit.
     pub fn split_at(self, at: MediaTime) -> Result<(Self, Self)> {
         if !self.contains_closed(at) {
             return Err(TimeError::OutOfBounds);

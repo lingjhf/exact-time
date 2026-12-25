@@ -337,6 +337,9 @@ impl TimeTransform {
         self
     }
     /// Round only the final mapped position.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the rounded tick count cannot fit in i64.
     #[inline]
     pub fn map(&self, input: MediaTime) -> Result<MediaTime> {
         match &self.0 {
@@ -528,6 +531,10 @@ impl ExactInterpolator {
         Self(self.0.bind(input_scale.get()))
     }
     /// Evaluate a position within the closed span.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` outside the closed input span. Returns `Overflow` if the
+    /// reduced result cannot fit in i64/u32.
     pub fn interpolate(&self, time: MediaTime) -> Result<MediaTime> {
         self.0.evaluate(time, None)
     }
@@ -569,6 +576,10 @@ impl RoundedInterpolator {
         Self(self.0.bind(input_scale.get()))
     }
     /// Evaluate a position within the closed span.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` outside the closed input span. Returns `Overflow` if the
+    /// rounded tick count cannot fit in i64.
     pub fn interpolate(&self, time: MediaTime) -> Result<MediaTime> {
         self.0.evaluate(time, Some(self.0.output.parts()))
     }
@@ -617,6 +628,10 @@ impl RoundedInterpolator {
 
     /// Sample exact positions on independent start and step clocks. No
     /// intermediate timestamp is rounded, even if the clock LCM exceeds u32.
+    ///
+    /// # Errors
+    /// Returns `OutOfBounds` if any requested position falls outside the span. Output
+    /// overflow is reported per item.
     pub fn sample(&self, grid: SampleGrid) -> Result<SampleCursor> {
         let SampleGrid { start, step, count } = grid;
         if count <= 1 || step.is_zero() {
@@ -666,15 +681,18 @@ impl RoundedInterpolator {
     /// Sample on an explicit input scale. The last input tick must fit i64.
     /// A negative stride reverses traversal. A zero stride repeats the first position.
     /// An overflowing output yields an error for that item only.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the last input tick cannot fit in i64 or `OutOfBounds` if any
+    /// position lies outside the span.
     pub fn sample_ticks(
         &self,
         input_scale: TimeScale,
         start_ticks: i64,
         step_ticks: i64,
-        sample_count: usize,
+        count: usize,
     ) -> Result<SampleCursor> {
         let initial = input_scale.time(start_ticks);
-        let count = sample_count;
         let (scale, mode) = self.0.output.parts();
         let [start, end, first, last] = self.0.points.all();
         let offset = i128::from(step_ticks) * count.saturating_sub(1) as i128;
@@ -741,7 +759,9 @@ pub struct SampleCursor {
 impl SampleCursor {
     /// Convert to compact storage when the prepared denominator fits u64
     /// including two extra bits when the start needs a fractional offset.
-    /// A wide cursor is returned unchanged on failure.
+    ///
+    /// # Errors
+    /// Returns the unchanged cursor if its state requires wide storage.
     #[allow(clippy::result_large_err)]
     pub fn try_into_compact(self) -> std::result::Result<CompactSampleCursor, Self> {
         let super::wide::Steps::Small(state) = self.state else {
@@ -816,7 +836,10 @@ interpolation_iterator!(CompactSampleCursor);
 /// Sequential frame boundaries on a requested clock. Each step carries the
 /// exact remainder and uses no division. Construct with [FrameGrid::frames_from].
 /// Use [FrameCursor::remaining_frames] for spans longer than usize::MAX.
-/// Iterator::count panics when the count cannot fit in usize.
+///
+/// # Panics
+/// [Iterator::count] panics if the count exceeds usize. Use [Self::try_len]
+/// to handle this case without consuming the cursor.
 #[derive(Clone, Debug)]
 pub struct FrameCursor {
     floor: i128,
@@ -834,6 +857,9 @@ impl FrameGrid {
     /// Start at the given index, advancing by one frame per item. The initial
     /// boundary must fit the output clock. Later overflow yields one error
     /// and ends the iterator. Index i64::MAX is the final possible frame.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the initial rounded frame boundary cannot fit in i64.
     pub fn frames_from(self, frame_index: i64, output_clock: OutputClock) -> Result<FrameCursor> {
         let (scale, mode) = output_clock.parts();
         let [num, den] = self.rate().0.map(u64::from);
@@ -894,8 +920,10 @@ impl FrameCursor {
         (room / stride + 1).min(last_index as u128) + 1
     }
 
-    /// Count remaining items without consuming the cursor. Returns
-    /// [TimeError::Overflow] when the count cannot be represented by usize.
+    /// Count remaining items without consuming the cursor.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the remaining item count exceeds `usize::MAX`.
     pub fn try_len(&self) -> Result<usize> {
         usize::try_from(self.remaining_frames()).map_err(|_| TimeError::Overflow)
     }

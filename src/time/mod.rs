@@ -45,6 +45,9 @@ impl MediaTime {
         timescale: std::num::NonZeroU32::MIN,
     };
     /// Store the supplied ticks and positive timescale without reducing them.
+    ///
+    /// # Errors
+    /// Returns `ZeroTimescale` for a zero tick rate.
     pub const fn from_raw_ticks(ticks: i64, ticks_per_second: u32) -> Result<Self> {
         let Some(timescale) = std::num::NonZeroU32::new(ticks_per_second) else {
             return Err(TimeError::ZeroTimescale);
@@ -129,6 +132,9 @@ impl MediaTime {
     }
 
     /// Exact arithmetic; reduces before checking the representable i64/u32 domain.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_add(self, rhs: Self) -> Result<Self> {
         if self.ticks_per_second() == rhs.ticks_per_second() {
             return Self::from_ratio(
@@ -143,6 +149,9 @@ impl MediaTime {
         )
     }
     /// Exact difference reduced before checking the output domain.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the reduced result cannot fit in i64/u32.
     pub fn checked_sub(self, rhs: Self) -> Result<Self> {
         if self.ticks_per_second() == rhs.ticks_per_second() {
             return Self::from_ratio(
@@ -156,7 +165,11 @@ impl MediaTime {
         )
     }
     /// Multiply by a signed numerator over a positive denominator.
-    pub fn checked_mul_ratio(self, numerator: i64, denominator: u32) -> Result<Self> {
+    ///
+    /// # Errors
+    /// Returns `DivisionByZero` for a zero divisor. Returns `Overflow` if the reduced
+    /// result cannot fit in i64/u32.
+    pub fn checked_mul_fraction(self, numerator: i64, denominator: u32) -> Result<Self> {
         if denominator == 0 {
             return Err(TimeError::DivisionByZero);
         }

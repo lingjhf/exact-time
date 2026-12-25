@@ -85,31 +85,31 @@ fn empty_union_and_equivalent_seconds_are_deterministic() {
 fn ratio_shortcuts_and_cross_cancellation() {
     let m = i64::MAX;
     assert_eq!(
-        s(2).checked_mul_div(DurationRatio::new(t(3, 2), s(1)).unwrap()),
+        s(2).checked_mul_duration_ratio(DurationRatio::new(t(3, 2), s(1)).unwrap()),
         Ok(s(3))
     );
     assert_eq!(
-        s(2).checked_mul_div(DurationRatio::new(s(7), t(4, 2)).unwrap()),
+        s(2).checked_mul_duration_ratio(DurationRatio::new(s(7), t(4, 2)).unwrap()),
         Ok(s(7))
     );
     assert_eq!(
-        s(3).checked_mul_div(DurationRatio::new(t(2, 3), t(4, 6)).unwrap()),
+        s(3).checked_mul_duration_ratio(DurationRatio::new(t(2, 3), t(4, 6)).unwrap()),
         Ok(s(3))
     );
     assert_eq!(
-        s(3).checked_mul_div(DurationRatio::new(t(2, 3), s(-4)).unwrap()),
+        s(3).checked_mul_duration_ratio(DurationRatio::new(t(2, 3), s(-4)).unwrap()),
         Ok(t(-1, 2))
     );
     assert_eq!(
-        s(m).checked_mul_div(DurationRatio::new(s(m), t(1, u32::MAX)).unwrap()),
+        s(m).checked_mul_duration_ratio(DurationRatio::new(s(m), t(1, u32::MAX)).unwrap()),
         Err(Overflow)
     );
     assert_eq!(
-        t(m, 2).checked_mul_div(DurationRatio::new(t(m, 3), t(m, 6)).unwrap()),
+        t(m, 2).checked_mul_duration_ratio(DurationRatio::new(t(m, 3), t(m, 6)).unwrap()),
         Ok(s(m))
     );
     assert_eq!(
-        t(m, 2).checked_mul_div(DurationRatio::new(t(-m, 3), t(-m, 6)).unwrap()),
+        t(m, 2).checked_mul_duration_ratio(DurationRatio::new(t(-m, 3), t(-m, 6)).unwrap()),
         Ok(s(m))
     );
 }
@@ -388,11 +388,11 @@ fn fused_range_lengths_survive_large_intermediate_sums() {
 #[test]
 fn mixed_clocks_and_unrepresentable_interval_endpoints() {
     assert_eq!(
-        t(1, 7).checked_mul_div(DurationRatio::new(t(3, 5), t(4, 5)).unwrap()),
+        t(1, 7).checked_mul_duration_ratio(DurationRatio::new(t(3, 5), t(4, 5)).unwrap()),
         Ok(t(3, 28))
     );
     assert_eq!(
-        t(2, 3).checked_mul_div(DurationRatio::new(t(5, 7), t(-11, 13)).unwrap()),
+        t(2, 3).checked_mul_duration_ratio(DurationRatio::new(t(5, 7), t(-11, 13)).unwrap()),
         Ok(t(-130, 231))
     );
     let m = i64::MAX;

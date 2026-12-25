@@ -43,6 +43,9 @@ impl FrameGrid {
         self.rate().frame_duration()
     }
     /// Start of the indexed frame, including indices before the anchor_time.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the exact frame boundary cannot fit.
     pub fn frame_time(self, frame_index: i64) -> Result<MediaTime> {
         let offset = i128::from(frame_index) - i128::from(self.anchor_index);
         self.boundary(offset)
@@ -70,23 +73,38 @@ impl FrameGrid {
         Err(TimeError::Overflow)
     }
     /// Half-open interval owned by this frame.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the exact frame boundary cannot fit.
     pub fn frame_range(self, frame_index: i64) -> Result<super::TimeRange> {
         super::TimeRange::from_duration(self.frame_time(frame_index)?, self.frame_duration())
     }
     /// Index of the containing frame, rounding toward negative infinity.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the absolute frame index cannot fit in i64.
     pub fn frame_index(self, time: MediaTime) -> Result<i64> {
         let offset = self.rounded_offset(time, super::Rounding::Floor);
         i64::try_from(i128::from(self.anchor_index) + offset).map_err(|_| TimeError::Overflow)
     }
     /// Start of the containing frame, even when its index exceeds i64.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the exact frame boundary cannot fit.
     pub fn floor_to_frame(self, time: MediaTime) -> Result<MediaTime> {
         self.boundary(self.rounded_offset(time, super::Rounding::Floor))
     }
     /// First frame boundary at or after the timestamp.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the exact frame boundary cannot fit.
     pub fn ceil_to_frame(self, time: MediaTime) -> Result<MediaTime> {
         self.boundary(self.rounded_offset(time, super::Rounding::Ceil))
     }
     /// Closest frame boundary. Halfway cases select the even absolute index.
+    ///
+    /// # Errors
+    /// Returns `Overflow` if the exact frame boundary cannot fit.
     pub fn round_to_frame(self, time: MediaTime) -> Result<MediaTime> {
         self.boundary(self.rounded_offset(time, super::Rounding::NearestEven))
     }
