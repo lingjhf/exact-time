@@ -91,6 +91,38 @@ let time = MediaTime::from_secs(2);
 let _ = time.checked_mul(time);
 ```
 
+## Packet clocks and audio samples
+
+`TimeBase` measures **seconds per tick**. A `FrameRate` measures frames per second.
+Convert packet indices directly to round once, or use `ticks_exact` to reject
+off-grid timestamps. `MediaDuration` stores nonnegative intervals with a full
+`u64` tick count, including the distance between the extreme signed timestamps.
+
+```rust
+use exact_time::{MediaTime, Rounding, TimeBase, TimeMapping, TimeScale};
+
+let packet = TimeBase::new(1001, 30000)?;
+let pts = TimeScale::HZ_90000;
+assert_eq!(packet.rescale_ticks(-2, pts.into(), Rounding::Floor)?, -6006);
+assert_eq!(packet.duration(30)?, MediaTime::from_millis(1001).try_into()?);
+
+let mut samples = TimeMapping::IDENTITY.phase_cursor(
+    TimeScale::new(44100)?, TimeScale::HZ_48000, -1, 2,
+)?;
+let p = samples.next().unwrap();
+assert_eq!(p.index(), -2);
+let (n, d) = p.phase();
+assert_eq!(n * 147, d * 134);
+assert_eq!(samples.next().unwrap().index(), 0);
+# Ok::<(), exact_time::TimeError>(())
+```
+
+Use `checked_then` to compose mappings in application order. The cursor
+checks both ends up front and advances by integer addition with carry.
+For reverse playback the index is still the mathematical floor and the
+fraction stays nonnegative. Convert the fraction to floating point only
+when computing interpolation weights.
+
 ## Frames and ranges
 
 [FrameGrid] starts frame zero at time zero unless you set an anchor. Frame

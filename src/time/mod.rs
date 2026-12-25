@@ -1,5 +1,8 @@
 //! Exact media clocks, interval semantics and normalized fractions.
 mod arithmetic;
+mod clock;
+pub use clock::{MediaDuration, TimeBase};
+pub use wide::{PhaseCursor, SamplePosition, TimeMapping};
 mod conversion;
 mod fraction;
 mod frame_grid;

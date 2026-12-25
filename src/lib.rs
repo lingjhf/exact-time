@@ -7,7 +7,7 @@ type Result<T> = std::result::Result<T, TimeError>;
 pub mod time;
 pub use time::{
     CompactSampleCursor, DurationRatio, ExactInterpolator, FrameCursor, FrameGrid, FrameRate,
-    MediaTime, OutputClock, OutputEndpoints, RangeDifference, RoundedInterpolator, Rounding,
-    SampleCursor, SampleGrid, TimeAnchors, TimeRange, TimeRatio, TimeScale, TimeSpan,
-    TimeTransform,
+    MediaDuration, MediaTime, OutputClock, OutputEndpoints, PhaseCursor, RangeDifference,
+    RoundedInterpolator, Rounding, SampleCursor, SampleGrid, SamplePosition, TimeAnchors, TimeBase,
+    TimeMapping, TimeRange, TimeRatio, TimeScale, TimeSpan, TimeTransform,
 };

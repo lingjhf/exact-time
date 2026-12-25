@@ -6,6 +6,8 @@ use crate::{MediaTime, Result, TimeError};
 pub enum Rounding {
     /// Nearest tick, ties away from zero.
     NearestAway,
+    /// Nearest tick, ties toward positive infinity.
+    NearestCeil,
     /// Nearest tick, ties to the even tick.
     #[default]
     NearestEven,
@@ -27,6 +29,7 @@ impl Rounding {
             Self::Ceil => !negative,
             Self::TowardZero => false,
             Self::AwayFromZero => true,
+            Self::NearestCeil => half.is_gt() || (half.is_eq() && !negative),
             Self::NearestAway => !half.is_lt(),
             Self::NearestEven => half.is_gt() || (half.is_eq() && odd),
         }

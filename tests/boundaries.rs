@@ -37,6 +37,7 @@ fn binary_seconds_round_once_and_preserve_scale() {
     for (mode, positive, negative) in [
         (NearestEven, 2, -2),
         (NearestAway, 3, -3),
+        (NearestCeil, 3, -2),
         (Floor, 2, -3),
         (Ceil, 3, -2),
         (AwayFromZero, 3, -3),
@@ -201,13 +202,14 @@ fn rounding_at_both_signed_tick_limits() {
         AwayFromZero,
         NearestEven,
         NearestAway,
+        NearestCeil,
     ] {
         let hi = match mode {
             Floor | TowardZero => Ok(max),
             _ => Err(Overflow),
         };
         let lo = match mode {
-            Ceil | TowardZero | NearestEven => Ok(min),
+            Ceil | TowardZero | NearestEven | NearestCeil => Ok(min),
             _ => Err(Overflow),
         };
         assert_eq!(

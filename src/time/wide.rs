@@ -2,6 +2,9 @@
 //! Limbs are most significant first so array ordering is numeric.
 use super::{MediaTime, Rounding, arithmetic::gcd};
 use crate::{Result, TimeError};
+#[path = "phase.rs"]
+mod phase;
+pub use phase::{PhaseCursor, SamplePosition, TimeMapping};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Wide([u64; 4]);

@@ -69,6 +69,31 @@ fn main() {
         std::fs::write("target/clocks-baseline.txt", "").unwrap();
     }
     let t = |n, d| T::from_raw_ticks(n, d).unwrap();
+    let packet = exact_time::TimeBase::new(1001, 30000).unwrap();
+    measure("packet rescale", 100000, || {
+        black_box(packet)
+            .rescale_ticks(
+                black_box(-18001),
+                TimeScale::HZ_90000.into(),
+                Rounding::NearestEven,
+            )
+            .unwrap()
+    });
+    let mapping = exact_time::TimeMapping::IDENTITY;
+    let phases = || {
+        black_box(mapping)
+            .phase_cursor(TimeScale::new(44100).unwrap(), TimeScale::HZ_48000, 0, 1024)
+            .unwrap()
+    };
+    measure("phase setup", 10000, phases);
+    let mut cursor = phases();
+    measure("phase sample", 100000, || {
+        let sample = cursor.next().unwrap_or_else(|| {
+            cursor = phases();
+            cursor.next().unwrap()
+        });
+        (sample.index(), sample.phase_f64())
+    });
     let audio_clock = OutputClock::from_hz(48000, Rounding::NearestEven).unwrap();
     let pts_clock = OutputClock::from_hz(90000, Rounding::NearestEven).unwrap();
     let mixed_clock = OutputClock::from_hz(44100, Rounding::NearestEven).unwrap();

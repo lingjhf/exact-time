@@ -4,6 +4,12 @@
 
 ### Added
 
+- Nearest rounding with ties toward positive infinity for signed host timestamps.
+- Rational packet clocks, common time scales, exact tick conversion, unsigned
+  durations and frame boundaries on arbitrary output clocks.
+- Composable and invertible time mappings with a constant-space cursor for
+  exact fractional sample positions, including reverse playback.
+
 - Signed duration ratios with exact equality, ordering, hashing and anchored
   mapping even when the speed cannot fit a `TimeRatio`.
 - Exact binary32 and binary64 rate inputs, ordered frame rates and checked

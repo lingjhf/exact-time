@@ -2,15 +2,20 @@ use crate::MediaTime;
 
 impl MediaTime {
     pub(super) fn interval_fraction(self, start: Self, end: Self) -> f32 {
+        let (n, d) = self.interval_parts(start, end);
+        unit_ratio(n, d)
+    }
+
+    pub(super) fn interval_parts(self, start: Self, end: Self) -> (u128, u128) {
         if self.ticks_per_second() == start.ticks_per_second()
             && start.ticks_per_second() == end.ticks_per_second()
         {
-            return unit_ratio(
+            return (
                 (i128::from(self.ticks) - i128::from(start.ticks)) as u128,
                 (i128::from(end.ticks) - i128::from(start.ticks)) as u128,
             );
         }
-        unit_ratio(
+        (
             self.delta(start) as u128 * u128::from(end.ticks_per_second()),
             end.delta(start) as u128 * u128::from(self.ticks_per_second()),
         )

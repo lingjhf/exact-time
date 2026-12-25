@@ -32,6 +32,7 @@ fn rounded(n: i128, d: i128, mode: Rounding) -> i64 {
             TowardZero => n < 0,
             AwayFromZero => n > 0,
             NearestEven => 2 * r > d || (2 * r == d && q % 2 != 0),
+            NearestCeil => 2 * r >= d,
             NearestAway => 2 * r > d || (2 * r == d && n > 0),
         };
     i64::try_from(q + i128::from(up)).unwrap()
@@ -51,7 +52,8 @@ fn fifty_thousand_equivalent_clocks() {
             AwayFromZero,
             NearestEven,
             NearestAway,
-        ][i % 6];
+            NearestCeil,
+        ][i % 7];
         let scale = (rng.next() % 100000 + 1) as u32;
         // Encode the same integers on large unrelated clocks to force wide products.
         let [xx, aa, bb, mm, vv] = [x, a, b, m, v].map(|n| {
@@ -204,7 +206,8 @@ fn binary_rates_and_seconds_match_integer_oracle() {
             AwayFromZero,
             NearestEven,
             NearestAway,
-        ][i % 6];
+            NearestCeil,
+        ][i % 7];
         let expected = rounded(i128::from(n) * i128::from(scale), i128::from(d), mode);
         let converted = T::from_secs_f64(
             f64::from(rate),

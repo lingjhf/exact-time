@@ -87,6 +87,19 @@ impl FrameGrid {
         let offset = self.rounded_offset(time, super::Rounding::Floor);
         i64::try_from(i128::from(self.anchor_index) + offset).map_err(|_| TimeError::Overflow)
     }
+    /// Absolute frame index at an exact boundary, including negative indices.
+    ///
+    /// # Errors
+    /// Returns InexactConversion between frames or Overflow outside i64.
+    pub fn frame_index_exact(self, time: MediaTime) -> Result<i64> {
+        let (negative, n, d) = self.offset_ratio(time);
+        if !n.is_multiple_of(d) {
+            return Err(TimeError::InexactConversion);
+        }
+        let offset = (n / d) as i128;
+        let index = i128::from(self.anchor_index) + if negative { -offset } else { offset };
+        i64::try_from(index).map_err(|_| TimeError::Overflow)
+    }
     /// Start of the containing frame, even when its index exceeds i64.
     ///
     /// # Errors
@@ -110,7 +123,7 @@ impl FrameGrid {
     }
 
     #[inline]
-    fn rounded_offset(self, time: MediaTime, mode: super::Rounding) -> i128 {
+    fn offset_ratio(self, time: MediaTime) -> (bool, u128, u128) {
         let (delta, clock) = if self.anchor_time.ticks == 0
             || time.ticks_per_second() == self.anchor_time.ticks_per_second()
         {
@@ -127,14 +140,18 @@ impl FrameGrid {
         };
         let n = delta.unsigned_abs() * u128::from(self.rate[0]);
         let d = clock * u128::from(self.rate[1]);
+        (delta < 0, n, d)
+    }
+
+    fn rounded_offset(self, time: MediaTime, mode: super::Rounding) -> i128 {
+        let (negative, n, d) = self.offset_ratio(time);
         let q = n / d;
         let r = n % d;
         // Subtraction and addition have the same parity. The signed time
         // span is below 2^64 seconds and fps below 2^32, so q fits i128.
         let odd = (q ^ self.anchor_index as u128) & 1 != 0;
-        let step =
-            q as i128 + i128::from(r != 0 && mode.increment(delta < 0, odd, r.cmp(&(d - r))));
-        if delta < 0 { -step } else { step }
+        let step = q as i128 + i128::from(r != 0 && mode.increment(negative, odd, r.cmp(&(d - r))));
+        if negative { -step } else { step }
     }
 }
 

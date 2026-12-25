@@ -908,7 +908,9 @@ impl FrameCursor {
         let limit = match self.mode {
             Rounding::Floor | Rounding::TowardZero => self.denominator - 1,
             Rounding::Ceil | Rounding::AwayFromZero => 0,
-            Rounding::NearestEven | Rounding::NearestAway => (self.denominator - 1) / 2,
+            Rounding::NearestEven | Rounding::NearestAway | Rounding::NearestCeil => {
+                (self.denominator - 1) / 2
+            }
         };
         // A valid rounded floor is at least MIN-1. The denominator is
         // at most (2^32-1)^2, leaving room for the fractional limit.
@@ -952,7 +954,7 @@ impl FrameCursor {
     }
 
     #[inline]
-    fn current(&self) -> Result<MediaTime> {
+    pub(super) fn current(&self) -> Result<MediaTime> {
         let r = self.remainder;
         let half = r.cmp(&(self.denominator - r));
         self.mode.round_floor(self.floor, r != 0, half, self.scale)

@@ -83,6 +83,19 @@ impl TimeSpan {
         }
         Ok(time.interval_fraction(self.start, self.end))
     }
+    /// Approximate normalized progress in binary64. Subtraction and clock
+    /// cancellation are exact, even when neither time difference can be stored.
+    ///
+    /// # Errors
+    /// Returns [TimeError::OutOfBounds] outside the closed span.
+    pub fn progress_f64(self, time: MediaTime) -> Result<f64> {
+        if !self.contains(time) {
+            return Err(TimeError::OutOfBounds);
+        }
+        let (n, d) = time.interval_parts(self.start, self.end);
+        Ok(n as f64 / d as f64)
+    }
+
     /// Clamp outside the span. Interior progress uses the same ties-to-even
     /// binary32 rounding as [Self::progress].
     pub fn progress_clamped(self, time: MediaTime) -> f32 {
