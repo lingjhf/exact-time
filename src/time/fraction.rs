@@ -1,21 +1,19 @@
-use crate::{MediaTime, Result, TimeError};
+use crate::MediaTime;
 
 impl MediaTime {
-    /// Normalized position inside an ordered interval, without subtracting rounded seconds.
-    /// Integer differences are exact; the final binary32 fraction is rounded ties-to-even.
-    pub fn fraction_between(self, start: Self, end: Self) -> Result<f32> {
-        if start >= end || self < start || self > end {
-            return Err(TimeError::InvalidArgument);
+    pub(super) fn interval_fraction(self, start: Self, end: Self) -> f32 {
+        if self.ticks_per_second() == start.ticks_per_second()
+            && start.ticks_per_second() == end.ticks_per_second()
+        {
+            return unit_ratio(
+                (i128::from(self.ticks) - i128::from(start.ticks)) as u128,
+                (i128::from(end.ticks) - i128::from(start.ticks)) as u128,
+            );
         }
-        let offset = (i128::from(self.ticks) * i128::from(start.timescale)
-            - i128::from(start.ticks) * i128::from(self.timescale)) as u128;
-        let duration = (i128::from(end.ticks) * i128::from(start.timescale)
-            - i128::from(start.ticks) * i128::from(end.timescale)) as u128;
-        // Signed i64 ticks and u32 scales bound these nonnegative products to u128.
-        Ok(unit_ratio(
-            offset * u128::from(end.timescale),
-            duration * u128::from(self.timescale),
-        ))
+        unit_ratio(
+            self.delta(start) as u128 * u128::from(end.ticks_per_second()),
+            end.delta(start) as u128 * u128::from(self.ticks_per_second()),
+        )
     }
 }
 
@@ -44,32 +42,41 @@ fn unit_ratio(mut remainder: u128, denominator: u128) -> f32 {
         // binary64's division error. An exact midpoint is representable.
         return (remainder as f64 / denominator as f64) as f32;
     }
-    let mut first = 0;
-    let mut significand = 0;
-    for position in 1..=149 {
-        let bit = next_bit(&mut remainder, denominator);
-        if first == 0 && bit == 1 {
-            first = position;
+    // Align the leading one and compute the 24-bit significand in a single
+    // division when there is room for 24 extra bits.
+    if denominator.leading_zeros() >= 24 {
+        let mut shift = remainder.leading_zeros() - denominator.leading_zeros();
+        if remainder << shift < denominator {
+            shift += 1;
         }
-        if first == 0 {
-            continue;
-        }
-        significand = (significand << 1) | bit;
-        if position == (first + 23).min(149) {
-            let normal = first <= 126;
-            let mut bits = if normal {
-                ((127 - first) << 23) | (significand & 0x7f_ffff)
-            } else {
-                significand
-            };
-            let guard = next_bit(&mut remainder, denominator);
-            if guard != 0 && (remainder != 0 || bits & 1 != 0) {
-                bits += 1;
-            }
-            return f32::from_bits(bits);
-        }
+        let scaled = remainder << (shift + 23);
+        let q = (scaled / denominator) as u32;
+        let twice = 2 * (scaled % denominator);
+        let up = twice > denominator || (twice == denominator && q & 1 != 0);
+        return f32::from_bits(((126 - shift) << 23) + q + u32::from(up));
     }
-    0.
+    // Skip leading zeros. The aligned remainder has the same bit length
+    // as the denominator, so at most one more shift finds the leading one.
+    let mut first = remainder.leading_zeros() - denominator.leading_zeros();
+    remainder <<= first;
+    if remainder >= denominator {
+        remainder -= denominator;
+    } else {
+        first += 1;
+        let leading = next_bit(&mut remainder, denominator);
+        debug_assert_eq!(leading, 1);
+    }
+    let mut significand = 1u32;
+    for _ in 0..23.min(149 - first) {
+        significand = (significand << 1) | next_bit(&mut remainder, denominator);
+    }
+    let bits = if first <= 126 {
+        ((126 - first) << 23) + significand
+    } else {
+        significand
+    };
+    let guard = next_bit(&mut remainder, denominator);
+    f32::from_bits(bits + u32::from(guard != 0 && (remainder != 0 || bits & 1 != 0)))
 }
 
 #[cfg(test)]
@@ -90,6 +97,23 @@ mod tests {
                     unit_ratio(numerator, denominator).to_bits(),
                     unit_ratio(numerator << 32, denominator << 32).to_bits(),
                     "{numerator}/{denominator}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fast_division_matches_full_width_long_division() {
+        let mut seed = 732195471u128;
+        for bits in 2..=104 {
+            for _ in 0..100 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let d = (seed & ((1 << bits) - 1)) | (1 << (bits - 1));
+                let n = seed.rotate_left(39) % d;
+                let shift = d.leading_zeros();
+                assert_eq!(
+                    unit_ratio(n, d).to_bits(),
+                    unit_ratio(n << shift, d << shift).to_bits()
                 );
             }
         }

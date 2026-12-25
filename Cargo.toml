@@ -1,10 +1,21 @@
 [package]
 name = "exact-time"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
-publish = false
+description = "Exact rational arithmetic for media timestamps, frame rates and sample clocks"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lingjhf/exact-time"
+documentation = "https://docs.rs/exact-time"
+readme = "README.md"
+keywords = ["time", "rational", "media", "timestamp", "framerate"]
+categories = ["multimedia", "mathematics", "date-and-time"]
+publish = ["crates-io"]
+include = [
+    "/src/**", "/tests/**", "/benches/clocks.rs", "/scripts/coverage.py",
+    "/README.md", "/CHANGELOG.md", "/LICENSE.md", "/LICENSE-MIT", "/LICENSE-APACHE",
+]
 
-[dependencies]
-num-bigint = "=0.4.8"
-num-rational = "=0.4.2"
+[[bench]]
+name = "clocks"
+harness = false

@@ -1,118 +1,180 @@
 //! Exact rational arithmetic and interval comparisons, independent of native clocks.
-use super::TimeRounding;
+use super::{OutputClock, Rounding, TimeRatio, TimeSpan, wide};
+use crate::{DurationRatio, OutputEndpoints, TimeAnchors};
 use crate::{MediaTime, Result, TimeError};
 pub(super) fn gcd(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
+    while a > u64::MAX as u128 || b > u64::MAX as u128 {
+        if b == 0 {
+            return a;
+        }
         (a, b) = (b, a % b);
     }
-    a
+    let (mut a, mut b) = (a as u64, b as u64);
+    if a == 0 || b == 0 {
+        return (a | b).into();
+    }
+    let shift = (a | b).trailing_zeros();
+    if b.is_power_of_two() || a.is_power_of_two() {
+        return 1u128 << shift;
+    }
+    a >>= a.trailing_zeros();
+    loop {
+        b >>= b.trailing_zeros();
+        let smaller = a.min(b);
+        b = a.abs_diff(b);
+        a = smaller;
+        if b == 0 {
+            return (a << shift).into();
+        }
+    }
 }
 impl MediaTime {
-    /// Evaluate target + (self - origin) * multiplier / divisor and round only
-    /// the final value to the output clock. Arbitrary precision is a fallback
-    /// for independently timed host clocks, not an intermediate MediaTime.
-    pub fn checked_mapped_rescaled(
+    /// Map anchors at a speed given by the ratio of durations.
+    /// Round only the final value of `target + (self - origin) * numerator / denominator`.
+    pub fn map_duration_ratio_to(
         self,
-        origin: Self,
-        target: Self,
-        multiplier: Self,
-        divisor: Self,
-        scale: u32,
-        rounding: TimeRounding,
+        anchors: TimeAnchors,
+        ratio: DurationRatio,
+        output_clock: OutputClock,
     ) -> Result<Self> {
-        if scale == 0 || divisor.ticks() == 0 {
-            return Err(TimeError::InvalidArgument);
-        }
-        if let Ok(value) = multiplier
-            .checked_div(divisor)
-            .and_then(|rate| self.checked_affine(origin, target, rate))
-        {
-            return value.rescaled(scale, rounding);
-        }
-        use num_bigint::BigInt;
-        use num_rational::BigRational;
-        let q = |t: Self| BigRational::new(BigInt::from(t.ticks()), BigInt::from(t.timescale()));
-        let value =
-            (q(target) + (q(self) - q(origin)) * q(multiplier) / q(divisor)) * BigInt::from(scale);
-        let floor = value.floor().to_integer();
-        let fraction = &value - BigRational::from_integer(floor.clone());
-        let zero = BigRational::from_integer(BigInt::from(0));
-        let half = BigRational::new(BigInt::from(1), BigInt::from(2));
-        let increment = fraction != zero
-            && match rounding {
-                TimeRounding::Down => false,
-                TimeRounding::Up => true,
-                TimeRounding::TowardZero => value < zero,
-                TimeRounding::AwayFromZero => value > zero,
-                TimeRounding::NearestAway => fraction > half || (fraction == half && value >= zero),
-                TimeRounding::NearestEven => {
-                    fraction > half || (fraction == half && &floor % 2 != BigInt::from(0))
-                }
-            };
-        Self::new(
-            i64::try_from(floor + BigInt::from(u8::from(increment)))
-                .map_err(|_| TimeError::InvalidArgument)?,
-            scale,
+        self.map_parts(
+            anchors,
+            ratio.numerator(),
+            ratio.denominator(),
+            output_clock,
         )
     }
-    /// Interpolate exactly between endpoints. If the reduced rational cannot
-    /// fit the public clock, round once to `fallback_scale` and clamp to the
-    /// authored source bounds. Big integers are used only on the slow path.
-    pub fn interpolate(
+    pub(super) fn map_parts(
+        self,
+        anchors: TimeAnchors,
+        multiplier: Self,
+        divisor: Self,
+        output_clock: OutputClock,
+    ) -> Result<Self> {
+        let TimeAnchors { origin, target } = anchors;
+        let (scale, rounding) = output_clock.parts();
+        if origin.ticks == 0 || self.ticks_per_second() == origin.ticks_per_second() {
+            let delta = i128::from(self.ticks) - i128::from(origin.ticks);
+            let clock = u128::from(self.ticks_per_second()) * u128::from(target.ticks_per_second());
+            let base = i128::from(target.ticks) * i128::from(self.ticks_per_second());
+            if multiplier == divisor {
+                let n = delta * i128::from(target.ticks_per_second()) + base;
+                if let Some(scaled) = n.unsigned_abs().checked_mul(scale.into()) {
+                    return Self::round_ratio(scaled, clock, n < 0, scale, rounding);
+                }
+            } else if divisor.ticks == i64::from(divisor.ticks_per_second()) {
+                // A single rational speed is common in editing. The base fits
+                // 127 signed bits, but the scaled offset may require Wide.
+                let base = base * i128::from(multiplier.ticks_per_second());
+                if let Some(n) = (delta * i128::from(multiplier.ticks))
+                    .checked_mul(i128::from(target.ticks_per_second()))
+                    .and_then(|p| p.checked_add(base))
+                    && let Some(scaled) = n.unsigned_abs().checked_mul(scale.into())
+                {
+                    return Self::round_ratio(
+                        scaled,
+                        clock * u128::from(multiplier.ticks_per_second()),
+                        n < 0,
+                        scale,
+                        rounding,
+                    );
+                }
+            }
+        }
+        wide::mapped(self, origin, target, multiplier, divisor, scale, rounding)
+    }
+    /// Exact interpolation on a closed span. Preserve the authored endpoint
+    /// clocks and report Overflow if the reduced interior value cannot fit.
+    pub fn interpolate_exact(
+        self,
+        input_span: TimeSpan,
+        endpoints: OutputEndpoints,
+    ) -> Result<Self> {
+        self.interpolate_on(
+            input_span.start(),
+            input_span.end(),
+            endpoints.start,
+            endpoints.end,
+            None,
+        )
+    }
+    /// Round once to the requested clock, including at both endpoints.
+    pub fn interpolate_to(
+        self,
+        input_span: TimeSpan,
+        endpoints: OutputEndpoints,
+        output_clock: OutputClock,
+    ) -> Result<Self> {
+        self.interpolate_on(
+            input_span.start(),
+            input_span.end(),
+            endpoints.start,
+            endpoints.end,
+            Some(output_clock.parts()),
+        )
+    }
+
+    pub(super) fn interpolate_on(
         self,
         start: Self,
         end: Self,
         first: Self,
         last: Self,
-        fallback_scale: u32,
+        output: Option<(u32, Rounding)>,
     ) -> Result<Self> {
-        if start >= end || self < start || self > end || fallback_scale == 0 {
-            return Err(TimeError::InvalidArgument);
+        if self < start || self > end {
+            return Err(TimeError::OutOfBounds);
         }
-        if self == start || first == last {
-            return Ok(first);
+        if output.is_none() {
+            if self == end {
+                return Ok(last);
+            }
+            if self == start || first == last {
+                return Ok(first);
+            }
         }
-        if self == end {
-            return Ok(last);
-        }
-        let exact = (|| {
-            let rate = last
-                .checked_sub(first)?
-                .checked_div(end.checked_sub(start)?)?;
-            self.checked_affine(start, first, rate)
-        })();
-        if let Ok(time) = exact {
-            return Ok(time);
-        }
-        use num_bigint::BigInt;
-        use num_rational::BigRational;
-        let rational =
-            |t: Self| BigRational::new(BigInt::from(t.ticks()), BigInt::from(t.timescale()));
-        let value = rational(first)
-            + (rational(last) - rational(first)) * (rational(self) - rational(start))
-                / (rational(end) - rational(start));
-        if let (Ok(ticks), Ok(scale)) = (i64::try_from(value.numer()), u32::try_from(value.denom()))
+        if (start.ticks == 0 || self.ticks_per_second() == start.ticks_per_second())
+            && (end.ticks == 0 || self.ticks_per_second() == end.ticks_per_second())
+            && first.ticks_per_second() == last.ticks_per_second()
         {
-            return Self::new(ticks, scale);
+            // Positive weights sum to at most u64::MAX, so the signed sum fits i128.
+            let left = i128::from(end.ticks) - i128::from(self.ticks);
+            let right = i128::from(self.ticks) - i128::from(start.ticks);
+            let n = left * i128::from(first.ticks) + right * i128::from(last.ticks);
+            let width = (left + right) as u128;
+            let d = width * u128::from(first.ticks_per_second());
+            let Some((scale, mode)) = output else {
+                return Self::from_ratio(n, d);
+            };
+            if scale == first.ticks_per_second() {
+                return Self::round_ratio(n.unsigned_abs(), width, n < 0, scale, mode);
+            }
+            if let Some(scaled) = n.unsigned_abs().checked_mul(scale.into()) {
+                return Self::round_ratio(scaled, d, n < 0, scale, mode);
+            }
         }
-        let ticks = value * BigInt::from(fallback_scale);
-        let rounded = ticks.round().to_integer();
-        let time = Self::new(
-            i64::try_from(rounded).map_err(|_| TimeError::InvalidArgument)?,
-            fallback_scale,
-        )?;
-        Ok(time.clamp(first.min(last), first.max(last)))
+        wide::Weights::new(start, end, first, last).evaluate(
+            self,
+            [start, end, first, last],
+            output,
+        )
     }
+
     /// Evaluate target + (self - origin) * rate without narrowing intermediate
     /// values to MediaTime. Only the final reduced result must fit i64/u32.
-    pub fn checked_affine(self, origin: Self, target: Self, rate: Self) -> Result<Self> {
-        let scale = self.timescale();
-        let unit_rate = rate.ticks().unsigned_abs() == u64::from(rate.timescale());
-        if scale == origin.timescale() && scale == target.timescale() && unit_rate {
+    pub fn map_exact(self, anchors: TimeAnchors, speed: TimeRatio) -> Result<Self> {
+        let TimeAnchors { origin, target } = anchors;
+        let rate = speed.0;
+        if rate.ticks == 0 || self == origin {
+            return Ok(target.reduced());
+        }
+        let scale = self.ticks_per_second();
+        let unit_rate = rate.ticks().unsigned_abs() == u64::from(rate.ticks_per_second());
+        if scale == origin.ticks_per_second() && scale == target.ticks_per_second() && unit_rate {
             let delta = i128::from(self.ticks()) - i128::from(origin.ticks());
             let ticks = i128::from(target.ticks()) + delta * i128::from(rate.ticks().signum());
             if let Ok(ticks) = i64::try_from(ticks) {
-                return Self::new(ticks, scale)?.normalized();
+                return Ok(Self::from_raw_ticks(ticks, scale)?.reduced());
             }
         }
         if unit_rate && target.ticks() == 0 {
@@ -124,143 +186,310 @@ impl MediaTime {
                 origin.checked_sub(self)
             };
         }
-        let delta = i128::from(self.ticks()) * i128::from(origin.timescale())
-            - i128::from(origin.ticks()) * i128::from(self.timescale());
-        if delta == 0 || rate.ticks() == 0 {
-            return target.normalized();
-        }
-        let mut top = [
-            delta.unsigned_abs(),
-            u128::from(rate.ticks().unsigned_abs()),
-        ];
-        let mut bottom = [
-            u128::from(self.timescale()) * u128::from(origin.timescale()),
-            u128::from(rate.timescale()),
-        ];
-        for numerator in &mut top {
-            for denominator in &mut bottom {
-                let common = gcd(*numerator, *denominator);
-                *numerator /= common;
-                *denominator /= common;
-            }
-        }
-        let denominator = bottom[0] * bottom[1]; // At most 96 bits.
-        // Adding target can cancel denominator factors only from target's scale.
-        // A larger reduced denominator cannot yield an i64/u32 MediaTime.
-        if denominator > u128::from(u32::MAX) * u128::from(target.timescale()) {
-            return Err(TimeError::InvalidArgument);
-        }
-        let numerator = top[0]
-            .checked_mul(top[1])
-            .ok_or(TimeError::InvalidArgument)?;
-        let whole = numerator / denominator;
-        // target is bounded by signed i64 ticks, so it cannot cancel a larger
-        // whole component into the public time domain. This also proves that a
-        // product exceeding u128 above cannot conceal a representable result.
-        if whole > u128::from(u64::MAX) {
-            return Err(TimeError::InvalidArgument);
-        }
-        let sign = if (delta < 0) ^ (rate.ticks() < 0) {
-            -1i128
-        } else {
-            1
-        };
-        let scale = u128::from(target.timescale());
-        let common = gcd(denominator, scale);
-        let fraction_scale = denominator / common * scale; // At most 96 bits.
-        let fraction = sign * ((numerator % denominator) * (scale / common)) as i128
-            + (i128::from(target.ticks()) % scale as i128) * (denominator / common) as i128;
-        let whole = sign * whole as i128
-            + i128::from(target.ticks()) / scale as i128
-            + fraction.div_euclid(fraction_scale as i128);
-        let remainder = fraction.rem_euclid(fraction_scale as i128) as u128;
-        let common = gcd(remainder, fraction_scale);
-        let scale = fraction_scale / common;
-        if scale > u128::from(u32::MAX) {
-            return Err(TimeError::InvalidArgument);
-        }
-        Self::new(
-            i64::try_from(whole * scale as i128 + (remainder / common) as i128)
-                .map_err(|_| TimeError::InvalidArgument)?,
-            scale as u32,
-        )
+        wide::affine(self, origin, target, rate)
+    }
+    /// Map at a signed speed, rounding once on the output clock.
+    pub fn map_to(
+        self,
+        anchors: TimeAnchors,
+        speed: TimeRatio,
+        output_clock: OutputClock,
+    ) -> Result<Self> {
+        self.map_parts(anchors, speed.0, Self::from_secs(1), output_clock)
+    }
+    /// Return signed ticks at the requested clock with a single rounding.
+    pub fn ticks_at(self, output_clock: OutputClock) -> Result<i64> {
+        self.rescale(output_clock).map(Self::ticks)
     }
     /// Convert to an explicit clock without passing through floating point.
-    /// The result retains `scale`, including for zero and integral times.
-    pub fn rescaled(self, scale: u32, rounding: TimeRounding) -> Result<Self> {
-        self.checked_add_rescaled(Self::ZERO, scale, rounding)
+    /// The result retains the output clock, including for zero and integral times.
+    pub fn rescale(self, output_clock: OutputClock) -> Result<Self> {
+        let (scale, rounding) = output_clock.parts();
+        if scale == self.ticks_per_second() {
+            return Ok(self);
+        }
+        let n = u128::from(self.ticks.unsigned_abs()) * u128::from(scale);
+        Self::round_ratio(
+            n,
+            self.ticks_per_second().into(),
+            self.ticks < 0,
+            scale,
+            rounding,
+        )
+    }
+
+    pub(super) fn round_ratio(
+        n: u128,
+        d: u128,
+        negative: bool,
+        scale: u32,
+        rounding: Rounding,
+    ) -> Result<Self> {
+        let (q, r) = if n <= u64::MAX as u128 && d <= u64::MAX as u128 {
+            let (n, d) = (n as u64, d as u64);
+            (u128::from(n / d), u128::from(n % d))
+        } else {
+            (n / d, n % d)
+        };
+        let increment = r != 0 && rounding.increment(negative, q & 1 != 0, r.cmp(&(d - r)));
+        Self::from_magnitude(q + u128::from(increment), negative, scale)
     }
 
     /// Add in the exact rational domain, then round once to the caller's clock.
-    /// Splitting whole and fractional parts avoids overflowing wide products.
-    pub fn checked_add_rescaled(
-        self,
-        rhs: Self,
-        scale: u32,
-        rounding: TimeRounding,
-    ) -> Result<Self> {
-        if scale == 0 {
-            return Err(TimeError::InvalidArgument);
-        }
-        let n = i128::from(self.ticks()) * i128::from(rhs.timescale())
-            + i128::from(rhs.ticks()) * i128::from(self.timescale());
-        let d = u128::from(self.timescale()) * u128::from(rhs.timescale());
-        let fraction = n.rem_euclid(d as i128) as u128 * u128::from(scale);
-        let floor = n.div_euclid(d as i128) * i128::from(scale) + (fraction / d) as i128;
-        let remainder = fraction % d;
-        let increment = remainder != 0
-            && match rounding {
-                TimeRounding::Down => false,
-                TimeRounding::Up => true,
-                TimeRounding::TowardZero => n < 0,
-                TimeRounding::AwayFromZero => n > 0,
-                TimeRounding::NearestAway => remainder * 2 > d || (remainder * 2 == d && n >= 0),
-                TimeRounding::NearestEven => {
-                    remainder * 2 > d || (remainder * 2 == d && floor % 2 != 0)
-                }
-            };
-        Self::new(
-            i64::try_from(floor + i128::from(increment)).map_err(|_| TimeError::InvalidArgument)?,
+    /// The unsigned product fits even at the largest clock scale.
+    pub fn checked_add_to(self, rhs: Self, output_clock: OutputClock) -> Result<Self> {
+        let (scale, rounding) = output_clock.parts();
+        // |n| < 2^96, so multiplying by a u32 scale fits unsigned u128.
+        let (n, d) = if self.ticks_per_second() == rhs.ticks_per_second() {
+            (
+                i128::from(self.ticks) + i128::from(rhs.ticks),
+                u128::from(self.ticks_per_second()),
+            )
+        } else {
+            (
+                i128::from(self.ticks) * i128::from(rhs.ticks_per_second())
+                    + i128::from(rhs.ticks) * i128::from(self.ticks_per_second()),
+                u128::from(self.ticks_per_second()) * u128::from(rhs.ticks_per_second()),
+            )
+        };
+        Self::round_ratio(
+            n.unsigned_abs() * u128::from(scale),
+            d,
+            n < 0,
             scale,
+            rounding,
         )
     }
 
+    /// Subtract first, then round once without negating i64::MIN.
+    pub fn checked_sub_to(self, rhs: Self, output_clock: OutputClock) -> Result<Self> {
+        let (scale, rounding) = output_clock.parts();
+        let (n, d) = if self.ticks_per_second() == rhs.ticks_per_second() {
+            (
+                i128::from(self.ticks) - i128::from(rhs.ticks),
+                u128::from(self.ticks_per_second()),
+            )
+        } else {
+            (
+                self.delta(rhs),
+                u128::from(self.ticks_per_second()) * u128::from(rhs.ticks_per_second()),
+            )
+        };
+        Self::round_ratio(
+            n.unsigned_abs() * u128::from(scale),
+            d,
+            n < 0,
+            scale,
+            rounding,
+        )
+    }
+    /// Multiply by a ratio and round only once, even if the exact product does not fit.
+    pub fn checked_mul_to(self, factor: TimeRatio, output_clock: OutputClock) -> Result<Self> {
+        self.mul_div_to(factor.0, Self::from_secs(1), output_clock)
+    }
+    /// Divide by a nonzero ratio and round only the final result.
+    pub fn checked_div_to(self, divisor: TimeRatio, output_clock: OutputClock) -> Result<Self> {
+        if divisor.is_zero() {
+            return Err(TimeError::DivisionByZero);
+        }
+        self.mul_div_to(Self::from_secs(1), divisor.0, output_clock)
+    }
+    /// Apply a ratio of durations without narrowing the intermediate ratio or product.
+    pub fn checked_mul_div_to(
+        self,
+        ratio: DurationRatio,
+        output_clock: OutputClock,
+    ) -> Result<Self> {
+        self.mul_div_to(ratio.numerator(), ratio.denominator(), output_clock)
+    }
+    #[inline]
+    fn mul_div_to(self, factor: Self, divisor: Self, output_clock: OutputClock) -> Result<Self> {
+        let (scale, mode) = output_clock.parts();
+        let negative = self.is_negative() ^ factor.is_negative() ^ divisor.is_negative();
+        let n = u128::from(self.ticks.unsigned_abs()) * u128::from(factor.ticks.unsigned_abs());
+        let multiplier = u64::from(divisor.ticks_per_second()) * u64::from(scale);
+        // The denominator is strictly below 2^127. Only the numerator can need Wide.
+        let d = u128::from(self.ticks_per_second())
+            * u128::from(factor.ticks_per_second())
+            * u128::from(divisor.ticks.unsigned_abs());
+        if let Some(scaled) = n.checked_mul(multiplier.into()) {
+            return Self::round_ratio(scaled, d, negative, scale, mode);
+        }
+        wide::round_product(n, multiplier, d, negative, scale, mode)
+    }
+    /// Apply a dimensionless rational multiplier.
+    pub fn checked_mul(self, factor: TimeRatio) -> Result<Self> {
+        self.checked_mul_ratio(factor.numerator(), factor.denominator())
+    }
+    /// Negate after widening so reducible minimum ticks can still fit.
+    pub fn checked_neg(self) -> Result<Self> {
+        Self::from_ratio(-i128::from(self.ticks), self.ticks_per_second().into())
+    }
+    /// Exact absolute value in reduced form.
+    pub fn checked_abs(self) -> Result<Self> {
+        Self::from_ratio(i128::from(self.ticks).abs(), self.ticks_per_second().into())
+    }
+    /// Remainder after truncating the quotient toward zero, with the dividend's sign.
+    pub fn checked_rem(self, rhs: Self) -> Result<Self> {
+        if rhs.ticks == 0 {
+            return Err(TimeError::DivisionByZero);
+        }
+        let a = i128::from(self.ticks) * i128::from(rhs.ticks_per_second());
+        let b = i128::from(rhs.ticks) * i128::from(self.ticks_per_second());
+        Self::from_ratio(
+            a % b,
+            u128::from(self.ticks_per_second()) * u128::from(rhs.ticks_per_second()),
+        )
+    }
+    /// Whole seconds rounded down.
+    pub fn floor_secs(self) -> i64 {
+        self.ticks.div_euclid(self.ticks_per_second().into())
+    }
+    /// Whole seconds rounded up.
+    pub fn ceil_secs(self) -> i64 {
+        self.trunc_secs() + i64::from(self.ticks % i64::from(self.ticks_per_second()) > 0)
+    }
+    /// Whole seconds rounded toward zero.
+    pub fn trunc_secs(self) -> i64 {
+        self.ticks / i64::from(self.ticks_per_second())
+    }
+    /// Signed fractional seconds on the original clock.
+    pub fn fract_secs(self) -> Self {
+        Self {
+            ticks: self.ticks % i64::from(self.ticks_per_second()),
+            ..self
+        }
+    }
+
+    /// Absolute difference, reduced before checking representability.
+    pub fn checked_abs_diff(self, other: Self) -> Result<Self> {
+        if self < other {
+            other.checked_sub(self)
+        } else {
+            self.checked_sub(other)
+        }
+    }
+    /// Compare raw tick counts and scales, including differently scaled zeroes.
+    pub const fn same_representation(self, other: Self) -> bool {
+        self.ticks == other.ticks && self.ticks_per_second() == other.ticks_per_second()
+    }
+    /// True for zero or a negative value.
+    pub const fn is_nonpositive(self) -> bool {
+        self.ticks <= 0
+    }
+    /// Return -1, 0 or 1 according to the sign.
+    pub const fn signum(self) -> i64 {
+        self.ticks.signum()
+    }
+    /// True for zero on any clock.
+    pub const fn is_zero(self) -> bool {
+        self.ticks == 0
+    }
+    /// True for values below zero.
+    pub const fn is_negative(self) -> bool {
+        self.ticks < 0
+    }
+    /// Whether ticks and ticks per second are relatively prime.
+    pub fn is_reduced(self) -> bool {
+        gcd(
+            self.ticks.unsigned_abs().into(),
+            self.ticks_per_second().into(),
+        ) == 1
+    }
+    /// True for zero or positive values.
     pub fn is_nonnegative(self) -> bool {
         self.ticks() >= 0
     }
+    /// True for values strictly greater than zero.
     pub fn is_positive(self) -> bool {
         self.ticks() > 0
     }
 
-    pub fn normalized(self) -> Result<Self> {
-        Self::from_ratio(self.ticks as i128, self.timescale as u128)
-    }
-    pub fn checked_div(self, rhs: Self) -> Result<Self> {
-        if rhs.ticks == 0 {
-            return Err(TimeError::InvalidArgument);
+    /// Reduce to relatively prime ticks and timescale. Zero becomes 0/1.
+    #[must_use]
+    pub fn reduced(self) -> Self {
+        let g = gcd(
+            self.ticks.unsigned_abs().into(),
+            self.ticks_per_second().into(),
+        ) as u32;
+        Self {
+            ticks: self.ticks / i64::from(g),
+            timescale: std::num::NonZeroU32::new(self.ticks_per_second() / g).unwrap(),
         }
-        let n = self.ticks as i128 * rhs.timescale as i128;
+    }
+    /// Divide a duration by another duration to obtain a dimensionless ratio.
+    pub fn ratio_to(self, rhs: Self) -> Result<TimeRatio> {
+        self.checked_div(TimeRatio(rhs)).map(TimeRatio)
+    }
+    /// Divide by a nonzero dimensionless ratio.
+    pub fn checked_div(self, rhs: TimeRatio) -> Result<Self> {
+        let rhs = rhs.0;
+        if rhs.ticks == 0 {
+            return Err(TimeError::DivisionByZero);
+        }
+        let n = self.ticks as i128 * rhs.ticks_per_second() as i128;
         Self::from_ratio(
             if rhs.ticks < 0 { -n } else { n },
-            self.timescale as u128 * rhs.ticks.unsigned_abs() as u128,
+            self.ticks_per_second() as u128 * rhs.ticks.unsigned_abs() as u128,
         )
     }
-    pub fn checked_ratio(self, factor: Self, divisor: Self) -> Result<Self> {
-        if divisor.ticks == 0 {
-            return Err(TimeError::InvalidArgument);
+    /// Apply a ratio of durations exactly, cancelling before narrowing.
+    pub fn checked_mul_div(self, ratio: DurationRatio) -> Result<Self> {
+        let (factor, divisor) = (ratio.numerator(), ratio.denominator());
+        if self.ticks == 0 || factor.ticks == 0 {
+            return Ok(Self::ZERO);
+        }
+        if factor == divisor {
+            return Ok(self.reduced());
+        }
+        if self == divisor {
+            return Ok(factor.reduced());
+        }
+        if divisor.ticks == i64::from(divisor.ticks_per_second()) {
+            return self.checked_mul(TimeRatio(factor));
+        }
+        if factor.ticks_per_second() == divisor.ticks_per_second()
+            || self.ticks_per_second() == divisor.ticks_per_second()
+        {
+            let scale = if factor.ticks_per_second() == divisor.ticks_per_second() {
+                self.ticks_per_second()
+            } else {
+                factor.ticks_per_second()
+            };
+            let n = i128::from(self.ticks) * i128::from(factor.ticks);
+            return Self::from_ratio(
+                if divisor.ticks < 0 { -n } else { n },
+                u128::from(scale) * u128::from(divisor.ticks.unsigned_abs()),
+            );
+        }
+        // For ordinary clocks a single reduction is cheaper than nine GCDs.
+        let product = i128::from(self.ticks) * i128::from(factor.ticks);
+        if let Some(n) = product.checked_mul(
+            i128::from(divisor.ticks_per_second()) * i128::from(divisor.ticks.signum()),
+        ) {
+            let d = u128::from(self.ticks_per_second())
+                * u128::from(factor.ticks_per_second())
+                * u128::from(divisor.ticks.unsigned_abs());
+            return Self::from_ratio(n, d);
         }
         let mut top = [
             self.ticks.unsigned_abs() as u128,
             factor.ticks.unsigned_abs() as u128,
-            divisor.timescale as u128,
+            divisor.ticks_per_second() as u128,
         ];
         let mut bottom = [
-            self.timescale as u128,
-            factor.timescale as u128,
+            self.ticks_per_second() as u128,
+            factor.ticks_per_second() as u128,
             divisor.ticks.unsigned_abs() as u128,
         ];
         for a in &mut top {
             for b in &mut bottom {
+                if *a == 1 {
+                    break;
+                }
+                if *b == 1 {
+                    continue;
+                }
                 let g = gcd(*a, *b);
                 *a /= g;
                 *b /= g;
@@ -269,30 +498,26 @@ impl MediaTime {
         let n = top
             .into_iter()
             .try_fold(1u128, |a, b| a.checked_mul(b))
-            .ok_or(TimeError::InvalidArgument)?;
+            .ok_or(TimeError::Overflow)?;
         let d = bottom
             .into_iter()
             .try_fold(1u128, |a, b| a.checked_mul(b))
-            .ok_or(TimeError::InvalidArgument)?;
+            .ok_or(TimeError::Overflow)?;
         let negative = (self.ticks < 0) ^ (factor.ticks < 0) ^ (divisor.ticks < 0);
-        if n > if negative {
-            1u128 << 63
-        } else {
-            i64::MAX as u128
-        } || d > u32::MAX as u128
-        {
-            return Err(TimeError::InvalidArgument);
-        }
-        Self::from_ratio(if negative { -(n as i128) } else { n as i128 }, d)
+        // Every numerator factor was already cancelled against every denominator factor.
+        Self::from_magnitude(
+            n,
+            negative,
+            u32::try_from(d).map_err(|_| TimeError::Overflow)?,
+        )
     }
     /// Compare to start + duration without narrowing that sum to the wire time domain.
     pub fn compare_to_sum(self, start: Self, duration: Self) -> std::cmp::Ordering {
-        let delta = self.ticks as i128 * start.timescale as i128
-            - start.ticks as i128 * self.timescale as i128;
-        let a = delta.unsigned_abs() * duration.timescale as u128;
+        let delta = self.delta(start);
+        let a = delta.unsigned_abs() * duration.ticks_per_second() as u128;
         let b = duration.ticks.unsigned_abs() as u128
-            * self.timescale as u128
-            * start.timescale as u128;
+            * self.ticks_per_second() as u128
+            * start.ticks_per_second() as u128;
         match (delta < 0, duration.ticks < 0) {
             (true, false) => std::cmp::Ordering::Less,
             (false, true) => std::cmp::Ordering::Greater,
@@ -308,86 +533,142 @@ mod arithmetic_tests {
 
     #[test]
     fn unit_rate_clip_local_time_keeps_the_exact_sample_offset() -> Result<()> {
-        let sample = MediaTime::new(144_001, 48_000)?;
-        let origin = MediaTime::new(3, 1)?;
-        let zero = MediaTime::new(0, 1001)?;
+        let sample = MediaTime::from_raw_ticks(144_001, 48_000)?;
+        let origin = MediaTime::from_raw_ticks(3, 1)?;
+        let zero = MediaTime::from_raw_ticks(0, 1001)?;
         assert_eq!(
-            sample.checked_affine(origin, zero, MediaTime::new(3, 3)?)?,
-            MediaTime::new(1, 48_000)?
+            sample.map_exact(
+                TimeAnchors {
+                    origin,
+                    target: zero
+                },
+                crate::TimeRatio::new(3, 3)?
+            )?,
+            MediaTime::from_raw_ticks(1, 48_000)?
         );
         assert_eq!(
-            sample.checked_affine(origin, zero, MediaTime::new(-3, 3)?)?,
-            MediaTime::new(-1, 48_000)?
+            sample.map_exact(
+                TimeAnchors {
+                    origin,
+                    target: zero
+                },
+                crate::TimeRatio::new(-3, 3)?
+            )?,
+            MediaTime::from_raw_ticks(-1, 48_000)?
         );
         assert_eq!(
-            sample.checked_affine(origin, zero, MediaTime::new(2, 1)?)?,
-            MediaTime::new(1, 24_000)?
+            sample.map_exact(
+                TimeAnchors {
+                    origin,
+                    target: zero
+                },
+                crate::TimeRatio::new(2, 1)?
+            )?,
+            MediaTime::from_raw_ticks(1, 24_000)?
         );
         assert_eq!(
-            MediaTime::new(i64::MAX, 1)?.checked_affine(
-                MediaTime::new(i64::MIN, 1)?,
-                zero,
-                MediaTime::new(1, 1)?,
+            MediaTime::from_raw_ticks(i64::MAX, 1)?.map_exact(
+                TimeAnchors {
+                    origin: MediaTime::from_raw_ticks(i64::MIN, 1)?,
+                    target: zero
+                },
+                crate::TimeRatio::new(1, 1)?
             ),
-            Err(TimeError::InvalidArgument)
+            Err(TimeError::Overflow)
         );
         Ok(())
     }
 
     #[test]
-    fn interpolation_rounds_only_the_final_rational_and_preserves_authored_bounds() {
-        let t = |n, d| MediaTime::new(n, d).unwrap();
+    fn interpolation_rounds_only_the_final_rational_or_returns_exact() {
+        let t = |n, d| MediaTime::from_raw_ticks(n, d).unwrap();
         assert_eq!(
             t(1, 65538)
-                .interpolate(t(0, 1), t(1, 65537), t(0, 1), t(1, 65539), 1_000_000_000)
+                .interpolate_to(
+                    crate::TimeSpan::from_bounds(t(0, 1), t(1, 65537)).unwrap(),
+                    OutputEndpoints {
+                        start: t(0, 1),
+                        end: t(1, 65539)
+                    },
+                    crate::OutputClock::new(
+                        crate::TimeScale::new(1_000_000_000).unwrap(),
+                        crate::Rounding::NearestAway
+                    )
+                )
                 .unwrap(),
             t(15258, 1_000_000_000)
         );
         assert_eq!(
             t(1, 2)
-                .interpolate(
-                    t(0, 1),
-                    t(1, 1),
-                    t(i64::MAX - 2, 3),
-                    t(i64::MAX, 3),
-                    1_000_000_000
+                .interpolate_exact(
+                    crate::TimeSpan::from_bounds(t(0, 1), t(1, 1)).unwrap(),
+                    OutputEndpoints {
+                        start: t(i64::MAX - 2, 3),
+                        end: t(i64::MAX, 3)
+                    }
                 )
                 .unwrap(),
             t(i64::MAX - 1, 3)
         );
         assert_eq!(
             t(1, 2)
-                .interpolate(t(0, 1), t(1, 1), t(1, 1), t(0, 1), 1_000_000_000)
+                .interpolate_exact(
+                    crate::TimeSpan::from_bounds(t(0, 1), t(1, 1)).unwrap(),
+                    OutputEndpoints {
+                        start: t(1, 1),
+                        end: t(0, 1)
+                    }
+                )
                 .unwrap(),
             t(1, 2)
         );
         assert!(
             t(2, 1)
-                .interpolate(t(0, 1), t(1, 1), t(0, 1), t(1, 1), 1_000_000_000)
+                .interpolate_exact(
+                    crate::TimeSpan::from_bounds(t(0, 1), t(1, 1)).unwrap(),
+                    OutputEndpoints {
+                        start: t(0, 1),
+                        end: t(1, 1)
+                    }
+                )
                 .is_err()
         );
     }
     #[test]
     fn cancellation_and_interval_boundaries() {
-        let t = |n, d| MediaTime::new(n, d).unwrap();
+        let t = |n, d| MediaTime::from_raw_ticks(n, d).unwrap();
         assert_eq!(
             t(i64::MAX, 1)
-                .checked_ratio(t(1, 1), t(i64::MAX, 1))
+                .checked_mul_div(DurationRatio::new(t(1, 1), t(i64::MAX, 1)).unwrap())
                 .unwrap(),
             t(1, 1)
         );
         assert_eq!(
             t(i64::MIN, 1)
-                .checked_ratio(t(1, 1), t(i64::MIN, 1))
+                .checked_mul_div(DurationRatio::new(t(1, 1), t(i64::MIN, 1)).unwrap())
                 .unwrap(),
             t(1, 1)
         );
-        assert_eq!(t(0, 1).checked_ratio(t(0, 1), t(2, 1)).unwrap(), t(0, 1));
+        assert_eq!(
+            t(0, 1)
+                .checked_mul_div(DurationRatio::new(t(0, 1), t(2, 1)).unwrap())
+                .unwrap(),
+            t(0, 1)
+        );
         assert_eq!(
             t(i64::MAX, 1).compare_to_sum(t(i64::MAX, 1), t(1, 1)),
             std::cmp::Ordering::Less
         );
-        assert_eq!(t(-1, 2).checked_div(t(-3, 4)).unwrap(), t(2, 3));
-        assert!(t(1, 1).checked_div(t(0, 1)).is_err());
+        assert_eq!(
+            t(-1, 2)
+                .checked_div(crate::TimeRatio::new(-3, 4).unwrap())
+                .unwrap(),
+            t(2, 3)
+        );
+        assert!(
+            t(1, 1)
+                .checked_div(crate::TimeRatio::new(0, 1).unwrap())
+                .is_err()
+        );
     }
 }

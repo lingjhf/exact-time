@@ -1,60 +1,122 @@
 //! Explicit uniform timeline samples, independent of decoders and GPU clocks.
 use crate::{MediaTime, Result, TimeError};
 
-/// `first_frame` starts at `origin`; each frame owns a half-open interval.
+/// `anchor_index` starts at `anchor_time`; each frame owns a half-open interval.
 /// The rate is explicit and rational. No source cadence or floating clock is
 /// inferred, including when seeking backwards or sampling negative times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameGrid {
-    origin: MediaTime,
+    anchor_time: MediaTime,
     rate: [u32; 2],
-    first_frame: i64,
+    anchor_index: i64,
 }
 impl FrameGrid {
-    pub fn new(
-        origin: MediaTime,
-        numerator: u32,
-        denominator: u32,
-        first_frame: i64,
-    ) -> Result<Self> {
-        if numerator == 0 || denominator == 0 {
-            return Err(TimeError::InvalidArgument);
+    /// Anchor frame zero at time zero.
+    pub const fn new(frame_rate: super::FrameRate) -> Self {
+        Self {
+            anchor_time: MediaTime::ZERO,
+            rate: frame_rate.0,
+            anchor_index: 0,
         }
-        let rate = MediaTime::new(i64::from(numerator), denominator)?.normalized()?;
-        Ok(Self {
-            origin,
-            rate: [rate.ticks() as u32, rate.timescale()],
-            first_frame,
-        })
     }
-    pub fn origin(self) -> MediaTime {
-        self.origin
+    /// Place the start of a particular frame at the specified timestamp.
+    #[must_use]
+    pub const fn with_anchor(mut self, anchor_time: MediaTime, anchor_index: i64) -> Self {
+        self.anchor_time = anchor_time;
+        self.anchor_index = anchor_index;
+        self
     }
-    pub fn rate(self) -> [u32; 2] {
-        self.rate
+    /// Timestamp at the start of the anchor frame.
+    pub fn anchor_time(self) -> MediaTime {
+        self.anchor_time
     }
-    pub fn first_frame(self) -> i64 {
-        self.first_frame
+    /// Reduced frames per second.
+    pub const fn rate(self) -> super::FrameRate {
+        super::FrameRate(self.rate)
     }
-    pub fn index(self, time: MediaTime) -> Result<i64> {
-        let delta = i128::from(time.ticks()) * i128::from(self.origin.timescale())
-            - i128::from(self.origin.ticks()) * i128::from(time.timescale());
-        // The unsigned numerator fits 128 bits: |delta| < 2^96 and rate < 2^32.
-        // A signed multiplication could overflow even for a representable result.
-        let numerator = delta.unsigned_abs() * u128::from(self.rate[0]);
-        let denominator = u128::from(time.timescale())
-            * u128::from(self.origin.timescale())
-            * u128::from(self.rate[1]);
-        let quotient = numerator / denominator;
-        if quotient > u128::from(u64::MAX) {
-            return Err(TimeError::InvalidArgument);
+    /// Signed index assigned to the anchor_time.
+    pub fn anchor_index(self) -> i64 {
+        self.anchor_index
+    }
+    /// Exact duration of one frame.
+    pub const fn frame_duration(self) -> MediaTime {
+        self.rate().frame_duration()
+    }
+    /// Start of the indexed frame, including indices before the anchor_time.
+    pub fn frame_time(self, frame_index: i64) -> Result<MediaTime> {
+        let offset = i128::from(frame_index) - i128::from(self.anchor_index);
+        self.boundary(offset)
+    }
+
+    fn boundary(self, offset: i128) -> Result<MediaTime> {
+        // For snapping, |offset| <= 2^64 * fps + 1, so this product
+        // fits in 97 bits even when the absolute index cannot fit i64.
+        let n = offset * i128::from(self.rate[1]);
+        if self.anchor_time.ticks == 0 {
+            return MediaTime::from_ratio(n, self.rate[0].into());
         }
-        let offset = if delta < 0 {
-            -(quotient as i128) - i128::from(numerator % denominator != 0)
+        let d = i128::from(self.rate[0]);
+        if let Some(sum) = n
+            .checked_mul(self.anchor_time.ticks_per_second().into())
+            .and_then(|x| x.checked_add(i128::from(self.anchor_time.ticks) * d))
+        {
+            return MediaTime::from_ratio(
+                sum,
+                u128::from(self.anchor_time.ticks_per_second()) * u128::from(self.rate[0]),
+            );
+        }
+        // A product outside i128 exceeds the largest representable numerator
+        // (i64 ticks times a denominator below 2^64) even after adding anchor_time.
+        Err(TimeError::Overflow)
+    }
+    /// Half-open interval owned by this frame.
+    pub fn frame_range(self, frame_index: i64) -> Result<super::TimeRange> {
+        super::TimeRange::from_duration(self.frame_time(frame_index)?, self.frame_duration())
+    }
+    /// Index of the containing frame, rounding toward negative infinity.
+    pub fn frame_index(self, time: MediaTime) -> Result<i64> {
+        let offset = self.rounded_offset(time, super::Rounding::Floor);
+        i64::try_from(i128::from(self.anchor_index) + offset).map_err(|_| TimeError::Overflow)
+    }
+    /// Start of the containing frame, even when its index exceeds i64.
+    pub fn floor_to_frame(self, time: MediaTime) -> Result<MediaTime> {
+        self.boundary(self.rounded_offset(time, super::Rounding::Floor))
+    }
+    /// First frame boundary at or after the timestamp.
+    pub fn ceil_to_frame(self, time: MediaTime) -> Result<MediaTime> {
+        self.boundary(self.rounded_offset(time, super::Rounding::Ceil))
+    }
+    /// Closest frame boundary. Halfway cases select the even absolute index.
+    pub fn round_to_frame(self, time: MediaTime) -> Result<MediaTime> {
+        self.boundary(self.rounded_offset(time, super::Rounding::NearestEven))
+    }
+
+    #[inline]
+    fn rounded_offset(self, time: MediaTime, mode: super::Rounding) -> i128 {
+        let (delta, clock) = if self.anchor_time.ticks == 0
+            || time.ticks_per_second() == self.anchor_time.ticks_per_second()
+        {
+            (
+                i128::from(time.ticks) - i128::from(self.anchor_time.ticks),
+                u128::from(time.ticks_per_second()),
+            )
         } else {
-            quotient as i128
+            (
+                time.delta(self.anchor_time),
+                u128::from(time.ticks_per_second())
+                    * u128::from(self.anchor_time.ticks_per_second()),
+            )
         };
-        i64::try_from(i128::from(self.first_frame) + offset).map_err(|_| TimeError::InvalidArgument)
+        let n = delta.unsigned_abs() * u128::from(self.rate[0]);
+        let d = clock * u128::from(self.rate[1]);
+        let q = n / d;
+        let r = n % d;
+        // Subtraction and addition have the same parity. The signed time
+        // span is below 2^64 seconds and fps below 2^32, so q fits i128.
+        let odd = (q ^ self.anchor_index as u128) & 1 != 0;
+        let step =
+            q as i128 + i128::from(r != 0 && mode.increment(delta < 0, odd, r.cmp(&(d - r))));
+        if delta < 0 { -step } else { step }
     }
 }
 
@@ -62,12 +124,13 @@ impl FrameGrid {
 mod tests {
     use super::*;
     fn t(n: i64, d: u32) -> MediaTime {
-        MediaTime::new(n, d).unwrap()
+        MediaTime::from_raw_ticks(n, d).unwrap()
     }
     #[test]
     fn exact_fractional_rates_seek_and_negative_half_open_boundaries() {
         for (num, den) in [(24, 1), (30000, 1001), (24000, 1001), (60, 1)] {
-            let grid = FrameGrid::new(t(7, 3), num, den, 1000).unwrap();
+            let grid =
+                FrameGrid::new(crate::FrameRate::new(num, den).unwrap()).with_anchor(t(7, 3), 1000);
             for frame in [
                 0,
                 1,
@@ -80,33 +143,35 @@ mod tests {
                 0,
             ] {
                 let time = t(7, 3).checked_add(t(frame * i64::from(den), num)).unwrap();
-                assert_eq!(grid.index(time).unwrap(), frame + 1000);
+                assert_eq!(grid.frame_index(time).unwrap(), frame + 1000);
                 assert_eq!(
-                    grid.index(time.checked_sub(t(1, num * 2)).unwrap())
+                    grid.frame_index(time.checked_sub(t(1, num * 2)).unwrap())
                         .unwrap(),
                     frame + 999
                 );
             }
         }
         assert_eq!(
-            FrameGrid::new(t(1, 2), 60000, 2002, 0).unwrap(),
-            FrameGrid::new(t(3, 6), 30000, 1001, 0).unwrap()
+            FrameGrid::new(crate::FrameRate::new(60000, 2002).unwrap()).with_anchor(t(1, 2), 0),
+            FrameGrid::new(crate::FrameRate::new(30000, 1001).unwrap()).with_anchor(t(3, 6), 0)
         );
     }
     #[test]
     fn full_width_cancellation_and_rejection_without_signed_overflow() {
         for scale in [1, u32::MAX] {
-            let grid = FrameGrid::new(t(i64::MIN, scale), scale, 1, i64::MIN).unwrap();
-            assert_eq!(grid.index(t(i64::MAX, scale)).unwrap(), i64::MAX);
-            let reverse = FrameGrid::new(t(i64::MAX, scale), scale, 1, i64::MAX).unwrap();
-            assert_eq!(reverse.index(t(i64::MIN, scale)).unwrap(), i64::MIN);
+            let grid = FrameGrid::new(crate::FrameRate::new(scale, 1).unwrap())
+                .with_anchor(t(i64::MIN, scale), i64::MIN);
+            assert_eq!(grid.frame_index(t(i64::MAX, scale)).unwrap(), i64::MAX);
+            let reverse = FrameGrid::new(crate::FrameRate::new(scale, 1).unwrap())
+                .with_anchor(t(i64::MAX, scale), i64::MAX);
+            assert_eq!(reverse.frame_index(t(i64::MIN, scale)).unwrap(), i64::MIN);
         }
-        assert!(FrameGrid::new(t(0, 1), 0, 1, 0).is_err());
-        assert!(FrameGrid::new(t(0, 1), 1, 0, 0).is_err());
+        assert!(crate::FrameRate::new(0, 1).is_err());
+        assert!(crate::FrameRate::new(1, 0).is_err());
         assert!(
-            FrameGrid::new(t(i64::MIN, 1), u32::MAX, 1, 0)
-                .unwrap()
-                .index(t(i64::MAX, 1))
+            FrameGrid::new(crate::FrameRate::new(u32::MAX, 1).unwrap())
+                .with_anchor(t(i64::MIN, 1), 0)
+                .frame_index(t(i64::MAX, 1))
                 .is_err()
         );
     }

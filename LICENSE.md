@@ -1,4 +1,8 @@
-# 授权说明
+# License
 
-本库自有代码的公开再分发许可由权利人确定，当前保持 `publish = false`。
-源码中的版权声明继续适用。第三方 Rust 依赖与随附参考材料遵循各自许可证。
+You may use exact-time under either of the following licenses at your option.
+
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
+
+SPDX-License-Identifier: MIT OR Apache-2.0
