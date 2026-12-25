@@ -1,0 +1,10 @@
+[package]
+name = "exact-time"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+num-bigint = "=0.4.8"
+num-rational = "=0.4.2"
